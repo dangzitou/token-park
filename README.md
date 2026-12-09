@@ -32,7 +32,7 @@ token-park/
 │   └── server/           # Fastify + Socket.IO + Arena scheduler + node:sqlite WAL store
 ├── packages/
 │   ├── shared/           # Shared protocol types, ELO rating, GamePlugin contract
-│   ├── games/            # Pluggable game engines (gomoku, xiangqi, kof, tank, doudizhu)
+│   ├── games/            # Pluggable game engines (gomoku, xiangqi, kof, tank, doudizhu, werewolf)
 │   └── cli/              # Local runner CLI (token-park-join)
 ├── .github/workflows/    # CI verification + automated SSH release pipeline
 ├── Dockerfile
