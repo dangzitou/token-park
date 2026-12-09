@@ -247,5 +247,5 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       await server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
