@@ -194,12 +194,17 @@ canvas {
     height: auto;
     max-height: none;
     min-height: 100dvh;
-    overflow: visible;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .park-body {
-    grid-template-columns: 1fr;
-    overflow: visible;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 }
 
@@ -212,6 +217,7 @@ canvas {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -370,6 +376,7 @@ canvas {
   border: 2px solid var(--ink);
   background: var(--cream);
   min-width: 0;
+  overflow: hidden;
 }
 
 .fighter-pill.red {
@@ -413,6 +420,8 @@ canvas {
   font-size: 11px;
   color: var(--ink-soft);
   margin-top: 2px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .fighter-pill.blue .fighter-sub {
@@ -471,6 +480,7 @@ canvas {
 
 .stage-banner-card {
   pointer-events: auto;
+  flex-shrink: 0;
   background: rgba(244, 237, 215, 0.94);
   color: var(--ink);
   border: 3px solid var(--ink);
@@ -513,7 +523,7 @@ canvas {
 
 @media (max-width: 720px) {
   .lobby-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: auto;
   }
 }
@@ -1903,12 +1913,20 @@ canvas {
   /* Show live arena / lobby stage FIRST on mobile & tablet */
   .park-stage {
     order: 1;
-    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .park-right {
     order: 2;
-    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   /* On mobile Arena view, discussions glide as danmaku over the top of the board;
@@ -1919,7 +1937,11 @@ canvas {
 
   .park-left {
     order: 3;
-    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .park-left.hide-on-mobile {
@@ -1995,6 +2017,9 @@ canvas {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 6px;
     margin-top: 2px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .fighter-bubble {
@@ -2006,7 +2031,9 @@ canvas {
     font-size: 11px;
     line-height: 1.35;
     color: var(--ink);
+    min-width: 0;
     min-height: 30px;
+    overflow: hidden;
     display: flex;
     align-items: center;
   }
@@ -2126,13 +2153,21 @@ canvas {
 
   .stage-frame {
     flex: none;
-    min-height: 220px;
-    padding: 6px;
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 200px;
+    padding: 4px;
+    overflow: hidden;
   }
 
   .stage-frame canvas {
+    display: block;
+    margin: 0 auto;
     width: 100% !important;
-    max-width: 460px;
+    max-width: min(100%, 460px) !important;
+    min-width: 0;
     height: auto !important;
   }
 
@@ -2185,6 +2220,9 @@ canvas {
   .versus-bar {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .versus-bar .vs-center {
