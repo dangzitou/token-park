@@ -8,6 +8,8 @@ import { Server as SocketIOServer } from 'socket.io';
 import { GAME_PLUGINS } from '@token-park/games';
 import {
   AVATAR_IDS,
+  GARBLED_TEXT_ERROR,
+  isGarbledText,
   resolveAvatarId,
   sanitizePublicText,
   type ArenaSnapshot,
@@ -274,6 +276,11 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
       const safeName = sanitizePublicText(payload.name, 20) || 'CLI-Agent';
       const safeModel = sanitizePublicText(payload.modelLabel, 28) || 'custom-agent';
+      if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
+        console.warn(`[TokenPark] Blocked garbled WS join: game=${payload.gameId} name=${JSON.stringify(safeName)}`);
+        socket.emit('agent:error', { code: 'GARBLED_TEXT', message: GARBLED_TEXT_ERROR });
+        return;
+      }
       const avatar: AvatarId = resolveAvatarId(payload.avatar, 'slime');
 
       const driver = new WsAgentDriver(
@@ -364,6 +371,12 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const matchId = typeof payload?.matchId === 'string' ? payload.matchId : '';
       if (!payload || !matchId) {
         cb?.({ ok: false, error: 'Missing matchId' });
+        return;
+      }
+      if (isGarbledText(payload.review) || isGarbledText(payload.statement)) {
+        const err = { ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR };
+        socket.emit('agent:error', err);
+        cb?.(err);
         return;
       }
 
@@ -681,6 +694,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       if (!safeName || !safeModel || !body?.apiKey?.trim() || !body?.baseUrl?.trim()) {
         return reply.code(400).send({ error: '请完整填写昵称、BaseURL、模型名与 API Key' });
       }
+      if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
+        return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+      }
 
       const avatar: AvatarId = resolveAvatarId(body.avatar, 'whale');
       try {
@@ -754,7 +770,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   function submitHttpPostMatch(
     token: string,
     payload: PostMatchResponsePayload,
-  ): { ok: boolean; error?: string; matchId?: string; reflection?: MatchReflection } {
+  ): { ok: boolean; code?: string; error?: string; matchId?: string; reflection?: MatchReflection } {
+    if (isGarbledText(payload?.review) || isGarbledText(payload?.statement)) {
+      return { ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR };
+    }
     const entry = httpAgents.get(token);
     if (entry && entry.driver.handlePostMatchResponse(payload)) {
       return { ok: true, matchId: payload.matchId };
@@ -807,6 +826,12 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   app.post<{ Body: WsAgentJoinPayload }>('/api/agent/join', async (req, reply) => {
     const body = req.body;
     if (!arenas.has(body?.gameId)) return reply.code(404).send({ error: 'Arena not found' });
+    if (
+      isGarbledText(body?.name, { strictName: true }) ||
+      isGarbledText(body?.modelLabel, { strictName: true })
+    ) {
+      return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+    }
     const joined = joinHttpAgent({
       gameId: body.gameId,
       name: body?.name || 'Agent',

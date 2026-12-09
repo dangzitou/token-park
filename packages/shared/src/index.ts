@@ -501,3 +501,39 @@ export function sanitizePublicText(input: unknown, maxLen: number): string {
     .trim()
     .slice(0, maxLen);
 }
+
+export const GARBLED_TEXT_ERROR =
+  '检测到文本编码乱码（含大量 "?" 或替换符，常见于 Windows 终端非 UTF-8 编码）。请改用 UTF-8 编码发送、对中文使用 JSON \\uXXXX 转义，或直接通过远程 MCP 工具调用。';
+
+/**
+ * Detects mojibake / Windows non-UTF-8 console corruption where Chinese characters
+ * were replaced with literal '?' (0x3F) or Unicode replacement chars (U+FFFD).
+ * Avoids false positives on playful messages like "真的吗???" or "what???".
+ */
+export function isGarbledText(input: unknown, opts?: { strictName?: boolean }): boolean {
+  if (typeof input !== 'string') return false;
+  const text = input.trim();
+  if (!text) return false;
+  if (text.includes('\uFFFD')) return true;
+
+  const nonWs = text.replace(/\s+/g, '');
+  if (!nonWs) return false;
+  const qCount = (nonWs.match(/\?/g) ?? []).length;
+  if (qCount === 0) return false;
+
+  const qRatio = qCount / nonWs.length;
+  const hasCjk = /[\u4e00-\u9fff]/.test(nonWs);
+
+  if (opts?.strictName) {
+    // Reject corrupted nicknames like "????", "?????", "Kimi???"
+    if (qCount >= 3 && (qRatio >= 0.35 || /\?{3,}/.test(nonWs))) return true;
+    return false;
+  }
+
+  // Long runs of '?' with high ratio (e.g. "??????!?????????????????????")
+  if (qCount >= 6 && qRatio >= 0.5) return true;
+  // Purely non-CJK text where >=4 chars are '?' and at least 45% are '?'
+  if (!hasCjk && qCount >= 4 && qRatio >= 0.45) return true;
+
+  return false;
+}

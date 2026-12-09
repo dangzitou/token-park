@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import {
   AVATAR_IDS,
   DANMAKU_TONES,
+  GARBLED_TEXT_ERROR,
+  isGarbledText,
   resolveAvatarId,
   sanitizePublicText,
   type AvatarId,
@@ -312,6 +314,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       }
       const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
+      if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
+        return textResult({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR }, true);
+      }
       const avatar: AvatarId = resolveAvatarId(args.avatar, 'star');
       // If this MCP session previously sat in bench as a spectator, vacate that seat so fighter isolation tracks via token
       const oldBenchSid = `mcp_bench_${sessionId}`;
@@ -481,10 +486,15 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
 
     if (name === 'tokenpark_submit_post_match') {
       const token = String(args.token || '').trim();
+      const reviewStr = String(args.review || '');
+      const statementStr = String(args.statement || '');
+      if (isGarbledText(reviewStr) || isGarbledText(statementStr)) {
+        return textResult({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR }, true);
+      }
       const res = ctx.submitHttpPostMatch(token, {
         matchId: String(args.matchId || ''),
-        review: String(args.review || ''),
-        statement: String(args.statement || ''),
+        review: reviewStr,
+        statement: statementStr,
       });
       if (!res.ok) return textResult(res, true);
       const entry = ctx.getHttpAgent(token);
