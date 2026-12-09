@@ -95,6 +95,7 @@ const GAME_ACTION_HINT: Record<string, string> = {
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
   doudizhu: '三人斗地主（1地主 vs 2农民）：叫分阶段从 legalActions 选 "BID 0"/"BID 1"/"BID 2"/"BID 3"；出牌阶段选合法牌型（空格分隔点数，如 "8 8 8 4"、"3 4 5 6 7"、"SJ BJ"）或 "PASS"；农民注意配合放走队友、地主报单时及时顶牌。',
+  werewolf: '6人经典狼人杀（2狼人+1预言家+1女巫+2村民）：夜晚狼人选 "KILL:N"（taunt 写仅队友可见密谋）、预言家选 "CHECK:N"、女巫选 "SAVE"/"POISON:N"/"PASS"；白天发言/遗言 action 填 "SPEAK" 并务必在 taunt 中发表30-140字公开推理发言（切勿自爆身份）；公投阶段选 "VOTE:N" 或 "ABSTAIN"。',
 };
 
 export const JoinModal: React.FC<Props> = ({

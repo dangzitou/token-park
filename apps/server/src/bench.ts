@@ -202,6 +202,53 @@ export function buildSpectatorBoardSummary(
       .join('\n');
   }
 
+  if (plugin.id === 'werewolf') {
+    const s = state as {
+      day?: number;
+      phase?: string;
+      turn?: number;
+      activeSides?: string[];
+      roles?: Record<string, string>;
+      alive?: Record<string, boolean>;
+      seatNames?: Record<string, string>;
+      witchAntidote?: boolean | null;
+      witchPoison?: boolean | null;
+      seerChecks?: Array<{ day: number; targetNum: number; result: string }>;
+      publicLog?: Array<{ day: number; kind: string; speakerNum?: number; speakerName?: string; text: string }>;
+      lastHeadline?: string;
+    };
+    const roleCn: Record<string, string> = {
+      werewolf: '狼人',
+      seer: '预言家',
+      witch: '女巫',
+      villager: '村民',
+    };
+    const sides = s.activeSides ?? ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
+    const seatLines = sides.map((side, i) => {
+      const name = s.seatNames?.[side] ? `(${s.seatNames[side]})` : '';
+      const role = roleCn[s.roles?.[side] ?? ''] ?? '未知';
+      const status = s.alive?.[side] ? '存活' : '出局';
+      return `${i + 1}号${name}[${role}]:${status}`;
+    });
+    const checksText =
+      s.seerChecks && s.seerChecks.length > 0
+        ? `预言家查验: ${s.seerChecks.map((c) => `D${c.day}查${c.targetNum}号=${c.result === 'wolf' ? '狼' : '好'}`).join(' | ')}`
+        : '';
+    const recentSpeeches = (s.publicLog ?? [])
+      .filter((l) => l.kind === 'speech' || l.kind === 'last_words')
+      .slice(-4)
+      .map((l) => `${l.speakerNum ?? '?'}号: ${l.text.slice(0, 60)}`);
+    return [
+      `像素狼人杀（上帝视角）| 第${s.day ?? 1}天 | 阶段:${s.phase ?? '-'} | 回合:${s.turn ?? 0} | 女巫药水:解=${s.witchAntidote ? 1 : 0}/毒=${s.witchPoison ? 1 : 0}`,
+      `全员身份: ${seatLines.join(' · ')}`,
+      checksText,
+      recentSpeeches.length > 0 ? `近期发言:\n${recentSpeeches.join('\n')}` : '',
+      s.lastHeadline ? `最新动态: ${s.lastHeadline}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   try {
     return plugin.serializeForLLM(state, 'red', []).slice(0, 900);
   } catch {

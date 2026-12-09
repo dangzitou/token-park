@@ -91,7 +91,7 @@ export interface DoudizhuState {
   bottomCards: DdzCardId[];
   bottomRevealed: boolean;
   hands: Partial<Record<Side, DdzCardId[]>>;
-  handCounts: Record<Side, number>;
+  handCounts: Partial<Record<Side, number>>;
   tablePlay: { side: Side; cards: DdzCardId[]; combo: DdzCombo; action: string } | null;
   trickLeader: Side | null;
   consecutivePasses: number;
@@ -168,6 +168,9 @@ const SIDE_CN: Record<Side, string> = {
   red: '红方',
   blue: '蓝方',
   green: '金方',
+  yellow: '黄方',
+  purple: '紫方',
+  orange: '橙方',
 };
 
 const COMBO_CN: Record<DdzComboKind, string> = {
@@ -995,7 +998,7 @@ export const doudizhuPlugin: GamePlugin<DoudizhuState, string> = {
     const sides: Side[] =
       activeSides && activeSides.length === 3 ? [...activeSides] : [...DDZ_SIDES];
     const deck = createShuffledDeck();
-    const hands: Record<Side, DdzCardId[]> = {
+    const hands: Partial<Record<Side, DdzCardId[]>> = {
       red: sortHandCards(deck.slice(0, 17)),
       blue: sortHandCards(deck.slice(17, 34)),
       green: sortHandCards(deck.slice(34, 51)),
@@ -1125,7 +1128,7 @@ export const doudizhuPlugin: GamePlugin<DoudizhuState, string> = {
 
     const countsLine = state.activeSides
       .map((s) => {
-        const cnt = state.handCounts[s];
+        const cnt = state.handCounts[s] ?? 0;
         const warn = cnt <= 2 ? ' [报警!]' : '';
         return `${roleLabel(state, s)}${s === side ? '[你]' : ''}: ${cnt}张${warn}`;
       })
@@ -1471,7 +1474,7 @@ export const doudizhuPlugin: GamePlugin<DoudizhuState, string> = {
     const isLandlord = state.landlord === side;
     const teammate = isLandlord ? null : state.activeSides.find((s) => s !== side && s !== state.landlord) ?? null;
     const enemies = state.activeSides.filter((s) => s !== side && s !== teammate);
-    const minEnemyCards = Math.min(...enemies.map((e) => state.handCounts[e]));
+    const minEnemyCards = Math.min(...enemies.map((e) => state.handCounts[e] ?? 0));
     const { bombRanks, hasRocket } = countBombsAndRocket(hand);
 
     // Instant winning move always takes priority
@@ -1550,7 +1553,7 @@ export const doudizhuPlugin: GamePlugin<DoudizhuState, string> = {
 
     // Farmer teamwork: don't blindly crush your own teammate!
     if (teammate && leader === teammate) {
-      const mateCards = state.handCounts[teammate];
+      const mateCards = state.handCounts[teammate] ?? 0;
       if (mateCards <= 4 || prevCombo.mainRank >= 12 || prevCombo.cardCount >= 4) {
         return {
           action: 'PASS',

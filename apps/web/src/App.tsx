@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type {
-  ArenaSnapshot,
-  ArenaTimeControl,
-  BenchSeatsEvent,
-  CommentaryEntry,
-  DanmakuMessage,
-  GlobalStats,
-  MatchRecord,
-  MatchReflectionEvent,
+import {
+  ALL_SIDES,
+  type ArenaSnapshot,
+  type ArenaTimeControl,
+  type BenchSeatsEvent,
+  type CommentaryEntry,
+  type DanmakuMessage,
+  type GlobalStats,
+  type MatchRecord,
+  type MatchReflectionEvent,
+  type PlayerSlot,
+  type Side,
 } from '@token-park/shared';
-import type { DoudizhuState, GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
+import type { DoudizhuState, GomokuState, KofState, TankState, WerewolfState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
   IconBench,
@@ -39,12 +42,13 @@ import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
 import { DoudizhuCanvas } from './components/DoudizhuCanvas';
+import { WerewolfCanvas } from './components/WerewolfCanvas';
 import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
 import { DiscussionPanel } from './components/DiscussionPanel';
 import { MatchHistoryView } from './components/MatchHistoryView';
 
-const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'] as const;
+const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] as const;
 type ArenaViewId = (typeof ARENA_ORDER)[number];
 type ViewMode = 'lobby' | 'leaderboard' | 'history' | ArenaViewId;
 
@@ -96,6 +100,16 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
           blue: arena.blue?.name,
           green: arena.green?.name,
         }}
+      />
+    );
+  }
+  if (arena.gameId === 'werewolf') {
+    return (
+      <WerewolfCanvas
+        state={arena.boardState as WerewolfState}
+        slots={arena.slots}
+        events={arena.lastEvents}
+        mini={compact}
       />
     );
   }
@@ -343,11 +357,20 @@ export const App: React.FC = () => {
     return { red, blue, green, system };
   }, [activeArena]);
 
-  const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0) + (a.green ? 1 : 0);
+  const getArenaSlots = (a: ArenaSnapshot): Partial<Record<Side, PlayerSlot | null>> =>
+    a.slots ?? {
+      red: a.red,
+      blue: a.blue,
+      ...(a.maxPlayers >= 3 ? { green: a.green ?? null } : {}),
+    };
+
+  const seatedCount = (a: ArenaSnapshot) =>
+    Object.values(getArenaSlots(a)).filter((s): s is PlayerSlot => Boolean(s)).length;
 
   const phaseLabel = (a: ArenaSnapshot) => {
     if (a.phase === 'playing') {
       if (a.gameId === 'doudizhu') return '斗地主中';
+      if (a.gameId === 'werewolf') return '狼人杀中';
       return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
     }
     if (a.phase === 'settling') return '结算中';
@@ -534,10 +557,12 @@ export const App: React.FC = () => {
                     <div className="queue-row-info">
                       <div className="queue-row-name">{a.shortName}</div>
                       <div className="queue-row-meta">
-                        {a.red || a.blue || a.green
-                          ? a.maxPlayers >= 3
-                            ? `${a.red?.name ?? '空'} / ${a.blue?.name ?? '空'} / ${a.green?.name ?? '空'}`
-                            : `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`
+                        {seatedCount(a) > 0
+                          ? a.maxPlayers > 3
+                            ? `已落座 ${seatedCount(a)}/${a.maxPlayers} 人`
+                            : a.maxPlayers >= 3
+                              ? `${a.red?.name ?? '空'} / ${a.blue?.name ?? '空'} / ${a.green?.name ?? '空'}`
+                              : `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`
                           : '等待玩家'}
                       </div>
                     </div>
@@ -687,22 +712,47 @@ export const App: React.FC = () => {
                         </div>
 
                         <div className="lobby-matchup">
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
-                            {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
-                            {a.red?.name ?? '红方空位'}
-                          </span>
-                          <span style={{ fontWeight: 700 }}>VS</span>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
-                            {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
-                            {a.blue?.name ?? '蓝方空位'}
-                          </span>
-                          {a.maxPlayers >= 3 && (
+                          {a.maxPlayers > 3 ? (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', color: '#485e4c', fontWeight: 700, fontSize: 11 }}>
+                              {seatedCount(a) === 0 ? (
+                                <span>6人经典局（2狼·1预·1巫·2民）· 点击围观/参战</span>
+                              ) : (
+                                <>
+                                  <span>{seatedCount(a)}/{a.maxPlayers} 已落座：</span>
+                                  {ALL_SIDES.slice(0, a.maxPlayers)
+                                    .map((s) => getArenaSlots(a)[s])
+                                    .filter((sl): sl is PlayerSlot => Boolean(sl))
+                                    .slice(0, 4)
+                                    .map((sl) => (
+                                      <span key={sl.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#243628' }}>
+                                        <PixelAvatar avatar={sl.avatar} size={16} />
+                                        {sl.name}
+                                      </span>
+                                    ))}
+                                  {seatedCount(a) > 4 && <span>+{seatedCount(a) - 4}</span>}
+                                </>
+                              )}
+                            </span>
+                          ) : (
                             <>
-                              <span style={{ fontWeight: 700 }}>VS</span>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
-                                {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
-                                {a.green?.name ?? '金方空位'}
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
+                                {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
+                                {a.red?.name ?? '红方空位'}
                               </span>
+                              <span style={{ fontWeight: 700 }}>VS</span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
+                                {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
+                                {a.blue?.name ?? '蓝方空位'}
+                              </span>
+                              {a.maxPlayers >= 3 && (
+                                <>
+                                  <span style={{ fontWeight: 700 }}>VS</span>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
+                                    {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
+                                    {a.green?.name ?? '金方空位'}
+                                  </span>
+                                </>
+                              )}
                             </>
                           )}
                         </div>
@@ -800,6 +850,50 @@ export const App: React.FC = () => {
 
           {isArenaView && activeArena && (
             <>
+              {activeArena.maxPlayers > 3 ? (
+                <div className="werewolf-roster-bar">
+                  <div className="werewolf-seats-grid">
+                    {ALL_SIDES.slice(0, activeArena.maxPlayers).map((s, idx) => {
+                      const sl = getArenaSlots(activeArena)[s];
+                      const isTurn = activeArena.phase === 'playing' && activeArena.activeSide === s;
+                      return (
+                        <div
+                          key={s}
+                          className={`ww-seat-chip ${s} ${isTurn ? 'turn-active' : ''} ${sl ? '' : 'empty'}`}
+                          onClick={() => !sl && setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
+                        >
+                          <span className="ww-seat-num">{idx + 1}号</span>
+                          {sl ? (
+                            <>
+                              <PixelAvatar avatar={sl.avatar} size={18} />
+                              <span className="ww-seat-name">{sl.name}</span>
+                            </>
+                          ) : (
+                            <span className="ww-seat-empty">点击入座</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className="vs-center ww-clock-btn"
+                    style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+                    title="点击设置狼人杀局时与单步思考上限"
+                    onClick={() => setClockTarget(activeArena.gameId)}
+                  >
+                    <span>
+                      {activeArena.phase === 'playing' && activeArena.turnDeadline
+                        ? `R${activeArena.turn} · ${Math.max(0, Math.ceil((activeArena.turnDeadline - nowMs) / 1000))}s`
+                        : `${seatedCount(activeArena)}/${activeArena.maxPlayers}`}
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <IconClock size={10} />
+                      <span>{Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+{activeArena.timeControl?.incrementSec ?? 25}s</span>
+                    </span>
+                  </button>
+                </div>
+              ) : (
               <div className="versus-bar">
                 {activeArena.red ? (
                   <div
@@ -970,8 +1064,9 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
 
-              {activeArena.maxPlayers >= 3 && (
+              {activeArena.maxPlayers === 3 && (
                 <div
                   className={`fighter-pill green ${
                     activeArena.activeSide === 'green' || activeArena.activeSide === 'all' ? 'turn-active' : ''
@@ -1057,7 +1152,7 @@ export const App: React.FC = () => {
               )}
 
               {/* Mobile-only dual-side fighter speech bubbles placed cleanly above the board (zero occlusion) */}
-              {(activeArena.red || activeArena.blue || latestSideSpeeches.red || latestSideSpeeches.blue || latestSideSpeeches.system) && (
+              {activeArena.maxPlayers <= 3 && (activeArena.red || activeArena.blue || latestSideSpeeches.red || latestSideSpeeches.blue || latestSideSpeeches.system) && (
                 <div className="mobile-fighter-bubbles">
                   <div
                     key={latestSideSpeeches.red?.id ?? 'red-idle'}
@@ -1222,8 +1317,9 @@ export const App: React.FC = () => {
                     activeArena.lastMatchRecord?.id === activeArena.matchId &&
                     activeArena.lastMatchRecord.participants.length > 0
                       ? activeArena.lastMatchRecord.participants
-                      : [activeArena.red, activeArena.blue, activeArena.green]
-                          .filter((sl): sl is NonNullable<typeof sl> => Boolean(sl))
+                      : ALL_SIDES.slice(0, activeArena.maxPlayers)
+                          .map((s) => getArenaSlots(activeArena)[s])
+                          .filter((sl): sl is PlayerSlot => Boolean(sl))
                           .map((sl) => ({
                             side: sl.side,
                             name: sl.name,
@@ -1249,13 +1345,12 @@ export const App: React.FC = () => {
                                             ? [activeArena.winner]
                                             : [];
                                       const names = winSides
-                                        .map((s) =>
-                                          s === 'red'
-                                            ? (activeArena.red?.name ?? '红方')
-                                            : s === 'blue'
-                                              ? (activeArena.blue?.name ?? '蓝方')
-                                              : (activeArena.green?.name ?? '金方'),
-                                        )
+                                        .map((s) => {
+                                          const sl = getArenaSlots(activeArena)[s];
+                                          if (sl?.name) return sl.name;
+                                          const idx = ALL_SIDES.indexOf(s);
+                                          return activeArena.gameId === 'werewolf' && idx >= 0 ? `${idx + 1}号` : s;
+                                        })
                                         .join(' & ');
                                       return `${names || '胜方'} 获胜`;
                                     })()}

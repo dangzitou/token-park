@@ -210,7 +210,7 @@ export const tankPlugin: GamePlugin<TankState, string> = {
 
   initState(activeSides: Side[] = ['red', 'blue']): TankState {
     const sides: Side[] = activeSides.length >= 2 ? activeSides : ['red', 'blue'];
-    const spawns: Record<Side, { r: number; c: number; dir: TankDir }> = {
+    const spawns: Partial<Record<Side, { r: number; c: number; dir: TankDir }>> = {
       red: { r: 9, c: 1, dir: 'UP' },
       blue: { r: 0, c: 13, dir: 'DOWN' },
       green: { r: 10, c: 13, dir: 'LEFT' },
@@ -219,6 +219,7 @@ export const tankPlugin: GamePlugin<TankState, string> = {
     const tanks: Partial<Record<Side, TankUnit>> = {};
     for (const s of sides) {
       const sp = spawns[s];
+      if (!sp) continue;
       tanks[s] = {
         side: s,
         r: sp.r,

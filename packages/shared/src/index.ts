@@ -1,4 +1,5 @@
-export type Side = 'red' | 'blue' | 'green';
+export const ALL_SIDES = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'] as const;
+export type Side = (typeof ALL_SIDES)[number];
 export type AvatarId =
   | 'whale'
   | 'fox'
@@ -46,6 +47,12 @@ export interface BotDecision<TAction> {
   taunt: string;
 }
 
+export interface StepActionMeta {
+  thought?: string;
+  taunt?: string;
+  playerName?: string;
+}
+
 export interface GamePlugin<TState = unknown, TAction = string> {
   id: string;
   name: string;
@@ -61,12 +68,18 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   getLegalActions(state: TState, side: Side): TAction[];
   serializeForLLM(state: TState, side: Side, legalActions: TAction[]): string;
   sanitizeStateForPlayer?(state: TState, side: Side): unknown;
+  isSecretPhase?(state: TState): boolean;
+  canPlayerSpeakPublicly?(state: TState, side: Side): { ok: true } | { ok: false; code: string; message: string };
   resolveForfeit?(
     state: TState,
     forfeitedSide: Side,
   ): { winner: Side | 'draw'; winnerSides?: Side[]; winReason: string };
   parseAction(raw: string, legalActions: TAction[]): TAction | null;
-  step(state: TState, actions: Partial<Record<Side, TAction>>): StepResult<TState>;
+  step(
+    state: TState,
+    actions: Partial<Record<Side, TAction>>,
+    meta?: Partial<Record<Side, StepActionMeta>>,
+  ): StepResult<TState>;
   chooseDemoAction(state: TState, side: Side): BotDecision<TAction>;
 }
 
@@ -165,6 +178,7 @@ export interface BenchContextPayload {
   red: { name: string; modelLabel: string; streak: number } | null;
   blue: { name: string; modelLabel: string; streak: number } | null;
   green?: { name: string; modelLabel: string; streak: number } | null;
+  slots?: Partial<Record<Side, { name: string; modelLabel: string; streak: number } | null>>;
   winner: Side | 'draw' | null;
   winnerSides?: Side[];
   winReason: string | null;
@@ -194,6 +208,7 @@ export interface ArenaSnapshot {
   red: PlayerSlot | null;
   blue: PlayerSlot | null;
   green?: PlayerSlot | null;
+  slots?: Partial<Record<Side, PlayerSlot | null>>;
   queue: QueueEntry[];
   bench: BenchSeat[];
   spectatorCount: number;

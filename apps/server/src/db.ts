@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  ALL_SIDES,
   computeEloDelta,
   type AvatarId,
   type FeedItem,
@@ -32,7 +33,7 @@ export interface MatchRecordInput {
   participants?: MatchParticipantRecord[];
 }
 
-const SIDE_ORDER: Record<Side, number> = { red: 0, blue: 1, green: 2 };
+const SIDE_ORDER: Record<Side, number> = { red: 0, blue: 1, green: 2, yellow: 3, purple: 4, orange: 5 };
 
 export class ParkDatabase {
   private db: DatabaseSync;
@@ -340,8 +341,8 @@ export class ParkDatabase {
       input.winnerName ??
       (input.winnerSide === 'blue'
         ? input.blue.name
-        : input.winnerSide === 'green'
-          ? participants.find((p) => p.side === 'green')?.name ?? input.red.name
+        : input.winnerSide !== 'draw' && input.winnerSide !== 'red'
+          ? participants.find((p) => p.side === input.winnerSide)?.name ?? input.red.name
           : input.red.name);
     const loserName =
       input.loserName ??
@@ -454,7 +455,7 @@ export class ParkDatabase {
     try {
       const parsed = JSON.parse(String(r.winner_sides_json || '[]')) as unknown;
       if (Array.isArray(parsed) && parsed.length > 0) {
-        winnerSides = parsed.filter((s): s is Side => s === 'red' || s === 'blue' || s === 'green');
+        winnerSides = parsed.filter((s): s is Side => (ALL_SIDES as readonly string[]).includes(String(s)));
       }
     } catch {
       winnerSides = undefined;

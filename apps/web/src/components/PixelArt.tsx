@@ -307,6 +307,28 @@ export const IconDoudizhu: React.FC<IconProps> = ({ size = 16 }) => (
   </svg>
 );
 
+export const IconWerewolf: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    {/* Night indigo backdrop */}
+    <rect x="1" y="1" width="14" height="14" fill="#1e2749" stroke="#243628" strokeWidth="1.4" />
+    {/* Pixel crescent moon */}
+    <rect x="10" y="2" width="3" height="3" fill="#f5ce54" />
+    <rect x="11" y="2" width="2" height="2" fill="#1e2749" />
+    {/* Wolf ears */}
+    <rect x="3" y="4" width="2" height="3" fill="#7c879e" />
+    <rect x="9" y="4" width="2" height="3" fill="#7c879e" />
+    {/* Wolf head */}
+    <rect x="3" y="6" width="8" height="6" fill="#5e687f" />
+    <rect x="5" y="10" width="4" height="3" fill="#9aa5bc" />
+    {/* Glowing crimson eyes */}
+    <rect x="4" y="8" width="2" height="1.5" fill="#e84a3d" />
+    <rect x="8" y="8" width="2" height="1.5" fill="#e84a3d" />
+    {/* Fangs */}
+    <rect x="5" y="12" width="1" height="1.5" fill="#fffdf4" />
+    <rect x="8" y="12" width="1" height="1.5" fill="#fffdf4" />
+  </svg>
+);
+
 export const IconTrophy: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     <rect x="4" y="2" width="8" height="6" fill="#f5ce54" stroke="#243628" strokeWidth="1.5" />
@@ -460,5 +482,6 @@ export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, 
   if (gameId === 'kof') return <IconKof size={size} />;
   if (gameId === 'tank') return <IconTank size={size} />;
   if (gameId === 'doudizhu') return <IconDoudizhu size={size} />;
+  if (gameId === 'werewolf') return <IconWerewolf size={size} />;
   return <IconSword size={size} />;
 };
