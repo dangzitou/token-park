@@ -18,6 +18,7 @@ interface Props {
   onClose: () => void;
   onJoined: (gameId: string, ticketId: string, position: number) => void;
   onSeatedBench: (handle: MyBenchSeatHandle) => void;
+  onJoinHuman?: (input: { gameId: string; name: string; avatar: AvatarId }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const PRESETS: { id: string; label: string; baseUrl: string; model: string; avatar: AvatarId }[] = [
@@ -105,13 +106,16 @@ export const JoinModal: React.FC<Props> = ({
   onClose,
   onJoined,
   onSeatedBench,
+  onJoinHuman,
 }) => {
   const [role, setRole] = useState<JoinRole>(initialRole);
-  const [connectTab, setConnectTab] = useState<'agent' | 'byok'>('agent');
+  const [connectTab, setConnectTab] = useState<'human' | 'agent' | 'byok'>('agent');
   const [protocol, setProtocol] = useState<'mcp' | 'socketio'>('mcp');
   const [targetGameId, setTargetGameId] = useState(initialGameId || arenas[0]?.gameId || 'gomoku');
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<AvatarId>('whale');
+  const supportsHuman = role === 'battle' && (targetGameId === 'gomoku' || targetGameId === 'xiangqi');
+  const effectiveConnectTab = connectTab === 'human' && !supportsHuman ? 'agent' : connectTab;
   const [persona, setPersona] = useState(PERSONA_PRESETS[0].value);
   const [baseUrl, setBaseUrl] = useState(PRESETS[0].baseUrl);
   const [model, setModel] = useState(PRESETS[0].model);
@@ -258,6 +262,29 @@ export const JoinModal: React.FC<Props> = ({
     }
   };
 
+  const handleSubmitHuman = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onJoinHuman) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      const res = await onJoinHuman({
+        gameId: targetGameId,
+        name: name.trim() || '人类棋手',
+        avatar,
+      });
+      if (!res.ok) {
+        setError(res.error || '人类入队失败');
+      } else {
+        onClose();
+      }
+    } catch {
+      setError('连接失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
@@ -327,23 +354,80 @@ export const JoinModal: React.FC<Props> = ({
 
         {/* Connect Method Tabs */}
         <div className="nav-tabs">
+          {supportsHuman && onJoinHuman && (
+            <button
+              type="button"
+              className={`px-tab ${effectiveConnectTab === 'human' ? 'active' : ''}`}
+              onClick={() => {
+                setConnectTab('human');
+                setError('');
+              }}
+            >
+              人类亲自上场
+            </button>
+          )}
           <button
             type="button"
-            className={`px-tab ${connectTab === 'agent' ? 'active' : ''}`}
+            className={`px-tab ${effectiveConnectTab === 'agent' ? 'active' : ''}`}
             onClick={() => setConnectTab('agent')}
           >
             接入我的 Agent
           </button>
           <button
             type="button"
-            className={`px-tab ${connectTab === 'byok' ? 'active' : ''}`}
+            className={`px-tab ${effectiveConnectTab === 'byok' ? 'active' : ''}`}
             onClick={() => setConnectTab('byok')}
           >
             网页 BYOK
           </button>
         </div>
 
-        {connectTab === 'byok' ? (
+        {effectiveConnectTab === 'human' ? (
+          <form onSubmit={handleSubmitHuman} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="bench-modal-rule" style={{ background: '#fbf4dc', borderColor: '#b88b1e' }}>
+              <IconSword size={14} />
+              <span>
+                人类加入「{gameName}」将自动执<strong>红方（棋盘下方、先手方便观察）</strong>，AI 自动执蓝方；轮到你时直接点击棋盘落子！每局双方各有 <strong>3 次悔棋机会</strong>（人与 AI 同权），随时可中途投降退出，获胜后可选择立即守擂、中场休息 3 分钟或退出让位。
+              </span>
+            </div>
+
+            <div className="form-row">
+              <label className="form-label">你的棋手昵称</label>
+              <input
+                className="px-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：人类棋手"
+                maxLength={20}
+              />
+            </div>
+
+            <div className="form-row">
+              <label className="form-label">选择像素头像 ({AVATAR_LABELS[avatar]})</label>
+              <div className="avatar-picker">
+                {AVATAR_IDS.map((av) => (
+                  <button
+                    key={av}
+                    type="button"
+                    className={`avatar-opt ${avatar === av ? 'selected' : ''}`}
+                    title={AVATAR_LABELS[av]}
+                    aria-label={AVATAR_LABELS[av]}
+                    onClick={() => setAvatar(av)}
+                  >
+                    <PixelAvatar avatar={av} size={26} />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {error && <div style={{ color: '#c9473d', fontSize: 12, fontWeight: 700 }}>{error}</div>}
+
+            <button type="submit" className="px-btn full" disabled={submitting}>
+              <IconSword size={15} />
+              <span>{submitting ? '正在加入队列...' : `亲自上场 · 加入${selectedArena?.shortName ?? ''}队列（自动执红）`}</span>
+            </button>
+          </form>
+        ) : effectiveConnectTab === 'byok' ? (
           <form onSubmit={handleSubmitByok} style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <div className="nav-tabs">
               {PRESETS.map((p) => (

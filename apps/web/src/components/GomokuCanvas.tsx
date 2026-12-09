@@ -1,16 +1,39 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Side } from '@token-park/shared';
 import type { GomokuState } from '@token-park/games';
 import { sfx } from '../utils/sfx';
+
+const GOMOKU_COLS = 'ABCDEFGHIJKLMNO';
 
 interface Props {
   state: GomokuState;
   compact?: boolean;
+  interactiveSide?: Side | null;
+  legalActions?: string[];
+  onMove?: (action: string) => void;
 }
 
-export const GomokuCanvas: React.FC<Props> = ({ state, compact = false }) => {
+export const GomokuCanvas: React.FC<Props> = ({
+  state,
+  compact = false,
+  interactiveSide = null,
+  legalActions = [],
+  onMove,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastMoveCountRef = useRef<number>(state?.moveCount ?? 0);
+  const [hoverCell, setHoverCell] = useState<[number, number] | null>(null);
   const pixelSize = compact ? 116 : 440;
+  const size = state?.size || 15;
+  const pad = compact ? 8 : 26;
+  const cell = (pixelSize - pad * 2) / (size - 1);
+
+  const canInteract = Boolean(!compact && interactiveSide && onMove && legalActions.length > 0);
+  const legalSet = useMemo(() => new Set(legalActions.map((a) => a.trim().toUpperCase())), [legalActions]);
+
+  useEffect(() => {
+    if (!canInteract) setHoverCell(null);
+  }, [canInteract, state?.moveCount]);
 
   useEffect(() => {
     if (!compact && state && state.moveCount > lastMoveCountRef.current) {
@@ -27,9 +50,6 @@ export const GomokuCanvas: React.FC<Props> = ({ state, compact = false }) => {
     if (!ctx) return;
 
     ctx.imageSmoothingEnabled = false;
-    const size = state.size || 15;
-    const pad = compact ? 8 : 26;
-    const cell = (pixelSize - pad * 2) / (size - 1);
 
     // Warm wooden pixel board background
     ctx.fillStyle = '#dcb575';
@@ -118,6 +138,27 @@ export const GomokuCanvas: React.FC<Props> = ({ state, compact = false }) => {
       ctx.fillRect(x - Math.floor(m / 2), y - Math.floor(m / 2), m, m);
     }
 
+    // Hover preview stone for interactive human turn
+    if (canInteract && hoverCell) {
+      const [hr, hc] = hoverCell;
+      const label = `${GOMOKU_COLS[hc]}${size - hr}`;
+      if (legalSet.has(label) && (state.board[hr]?.[hc] ?? 0) === 0) {
+        const hx = Math.round(pad + hc * cell);
+        const hy = Math.round(pad + hr * cell);
+        ctx.save();
+        ctx.globalAlpha = 0.58;
+        ctx.fillStyle = interactiveSide === 'red' ? '#d1493e' : '#3574b8';
+        ctx.beginPath();
+        ctx.arc(hx, hy, rStone, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.95;
+        ctx.strokeStyle = '#ffe688';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hx - Math.round(rStone) - 1, hy - Math.round(rStone) - 1, Math.round(rStone * 2) + 2, Math.round(rStone * 2) + 2);
+        ctx.restore();
+      }
+    }
+
     // Winning line highlight
     if (state.winningLine && state.winningLine.length >= 2) {
       const first = state.winningLine[0];
@@ -129,14 +170,61 @@ export const GomokuCanvas: React.FC<Props> = ({ state, compact = false }) => {
       ctx.lineTo(pad + last[1] * cell, pad + last[0] * cell);
       ctx.stroke();
     }
-  }, [state, compact, pixelSize]);
+  }, [state, compact, pixelSize, size, pad, cell, canInteract, hoverCell, legalSet, interactiveSide]);
+
+  const resolveCellFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): [number, number] | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = ((e.clientX - rect.left) / rect.width) * pixelSize;
+    const y = ((e.clientY - rect.top) / rect.height) * pixelSize;
+    const c = Math.round((x - pad) / cell);
+    const r = Math.round((y - pad) / cell);
+    if (r < 0 || r >= size || c < 0 || c >= size) return null;
+    const dx = x - (pad + c * cell);
+    const dy = y - (pad + r * cell);
+    if (Math.hypot(dx, dy) > cell * 0.48) return null;
+    return [r, c];
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!canInteract) return;
+    const pt = resolveCellFromEvent(e);
+    if (!pt) {
+      setHoverCell(null);
+      return;
+    }
+    const label = `${GOMOKU_COLS[pt[1]]}${size - pt[0]}`;
+    setHoverCell(legalSet.has(label) ? pt : null);
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!canInteract || !onMove) return;
+    const pt = resolveCellFromEvent(e);
+    if (!pt) return;
+    const label = `${GOMOKU_COLS[pt[1]]}${size - pt[0]}`;
+    if (legalSet.has(label)) {
+      setHoverCell(null);
+      onMove(label);
+    }
+  };
 
   return (
     <canvas
       ref={canvasRef}
       width={pixelSize}
       height={pixelSize}
-      style={{ maxWidth: '100%', height: 'auto', display: 'block', border: compact ? 'none' : '3px solid #243628' }}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={() => setHoverCell(null)}
+      onClick={handleClick}
+      style={{
+        maxWidth: '100%',
+        height: 'auto',
+        display: 'block',
+        border: compact ? 'none' : '3px solid #243628',
+        cursor: canInteract ? 'pointer' : 'default',
+      }}
     />
   );
 };

@@ -5,6 +5,7 @@ import {
   type AvatarId,
   type DriverType,
   type GamePlugin,
+  type HumanDefendPromptPayload,
   type PostMatchRequestPayload,
   type PostMatchResponsePayload,
   type Side,
@@ -33,6 +34,9 @@ export interface TurnClockMeta {
   remainingClockMs?: number;
   incrementSec?: number;
   stepTimeoutSec?: number;
+  undosRemaining?: number;
+  maxUndos?: number;
+  canUndo?: boolean;
 }
 
 export interface AgentDriver {
@@ -43,6 +47,7 @@ export interface AgentDriver {
   readonly isBot: boolean;
   readonly driverType: DriverType;
   isConnected(): boolean;
+  cancelPendingTurn?(): void;
   requestTurn(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     plugin: GamePlugin<any, any>,
@@ -59,13 +64,21 @@ export interface AgentDriver {
 }
 
 function appendClockPrompt(prompt: string, clockMeta?: TurnClockMeta): string {
-  if (!clockMeta || typeof clockMeta.remainingClockMs !== 'number') return prompt;
-  const totalSec = Math.max(0, Math.ceil(clockMeta.remainingClockMs / 1000));
-  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
-  const ss = String(totalSec % 60).padStart(2, '0');
-  const inc = clockMeta.incrementSec ?? 0;
-  const stepCap = clockMeta.stepTimeoutSec ?? 180;
-  return `${prompt}\n[Chess Clock / 棋钟] Remaining main time: ${mm}:${ss} (+${inc}s/move increment, single-move cap ${stepCap}s; flag-fall loses immediately).`;
+  if (!clockMeta) return prompt;
+  let out = prompt;
+  if (typeof clockMeta.remainingClockMs === 'number') {
+    const totalSec = Math.max(0, Math.ceil(clockMeta.remainingClockMs / 1000));
+    const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const ss = String(totalSec % 60).padStart(2, '0');
+    const inc = clockMeta.incrementSec ?? 0;
+    const stepCap = clockMeta.stepTimeoutSec ?? 180;
+    out += `\n[Chess Clock / 棋钟] Remaining main time: ${mm}:${ss} (+${inc}s/move increment, single-move cap ${stepCap}s; flag-fall loses immediately).`;
+  }
+  if (clockMeta.canUndo && (clockMeta.undosRemaining ?? 0) > 0) {
+    const maxU = clockMeta.maxUndos ?? 3;
+    out += `\n[Undo Rule / 悔棋规则] Each player has ${maxU} undo(s) per match (same for AI & humans). You have ${clockMeta.undosRemaining}/${maxU} left; if you realize your previous move was a blunder, submit action="UNDO" (or "悔棋") to take back the last round and replay.`;
+  }
+  return out;
 }
 
 const PRIVATE_HOST_PATTERNS = [
@@ -181,6 +194,8 @@ export class ByokDriver implements AgentDriver {
   private systemPrompt: string;
   private alive = true;
   private disableThinkingParam = true;
+  private activeTurnAbort: AbortController | null = null;
+  private activeTurnCancelledForUndo = false;
   private activePostMatchAbort: AbortController | null = null;
 
   constructor(cfg: ByokConfig) {
@@ -198,6 +213,14 @@ export class ByokDriver implements AgentDriver {
 
   isConnected(): boolean {
     return this.alive && this.apiKey !== null;
+  }
+
+  cancelPendingTurn(): void {
+    if (this.activeTurnAbort) {
+      this.activeTurnCancelledForUndo = true;
+      this.activeTurnAbort.abort();
+      this.activeTurnAbort = null;
+    }
   }
 
   async requestTurn(
@@ -219,6 +242,8 @@ export class ByokDriver implements AgentDriver {
     const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
     const prompt = appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta);
     const controller = new AbortController();
+    this.activeTurnAbort = controller;
+    this.activeTurnCancelledForUndo = false;
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
@@ -323,6 +348,16 @@ export class ByokDriver implements AgentDriver {
       };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort && this.activeTurnCancelledForUndo) {
+        return {
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - start,
+          error: 'Turn cancelled for undo',
+        };
+      }
       return {
         rawAction: '',
         thought: '',
@@ -334,6 +369,10 @@ export class ByokDriver implements AgentDriver {
       };
     } finally {
       clearTimeout(timer);
+      if (this.activeTurnAbort === controller) {
+        this.activeTurnAbort = null;
+      }
+      this.activeTurnCancelledForUndo = false;
     }
   }
 
@@ -441,6 +480,10 @@ export class ByokDriver implements AgentDriver {
   dispose(): void {
     this.alive = false;
     this.apiKey = null;
+    if (this.activeTurnAbort) {
+      this.activeTurnAbort.abort();
+      this.activeTurnAbort = null;
+    }
     if (this.activePostMatchAbort) {
       this.activePostMatchAbort.abort();
       this.activePostMatchAbort = null;
@@ -450,7 +493,7 @@ export class ByokDriver implements AgentDriver {
 
 export class WsAgentDriver implements AgentDriver {
   readonly isBot = false;
-  readonly driverType: DriverType = 'ws';
+  readonly driverType: DriverType;
   private pendingResolve: ((res: DriverTurnResult) => void) | null = null;
   private pendingTurnReq: TurnRequestPayload | null = null;
   private pendingMatchId = '';
@@ -458,6 +501,7 @@ export class WsAgentDriver implements AgentDriver {
   private pendingStart = 0;
   private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
   private pendingPostMatchId = '';
+  private pendingDefendAction: ((decision: 'continue_now' | 'rest' | 'leave') => void) | null = null;
   private disposed = false;
 
   constructor(
@@ -466,10 +510,112 @@ export class WsAgentDriver implements AgentDriver {
     public readonly modelLabel: string,
     public readonly avatar: AvatarId,
     private readonly socket: Socket,
-  ) {}
+    driverType: DriverType = 'ws',
+  ) {
+    this.driverType = driverType;
+  }
 
   get socketId(): string {
     return this.socket.id;
+  }
+
+  getPendingTurn(): TurnRequestPayload | null {
+    return this.pendingTurnReq;
+  }
+
+  resign(): boolean {
+    if (this.pendingResolve) {
+      const resolve = this.pendingResolve;
+      this.pendingResolve = null;
+      this.pendingTurnReq = null;
+      resolve({
+        rawAction: '',
+        thought: '',
+        taunt: '',
+        tokens: 0,
+        latencyMs: Date.now() - this.pendingStart,
+        error: 'Human resigned',
+      });
+      return true;
+    }
+    return false;
+  }
+
+  cancelPendingTurn(): void {
+    if (this.pendingResolve) {
+      const resolve = this.pendingResolve;
+      this.pendingResolve = null;
+      this.pendingTurnReq = null;
+      resolve({
+        rawAction: '',
+        thought: '',
+        taunt: '',
+        tokens: 0,
+        latencyMs: Date.now() - this.pendingStart,
+        error: 'Turn cancelled for undo',
+      });
+    }
+  }
+
+  handleDefendDecision(decision: 'continue_now' | 'rest' | 'leave'): boolean {
+    if (!this.pendingDefendAction) return false;
+    this.pendingDefendAction(decision);
+    return true;
+  }
+
+  async waitHumanDefendOrRest(
+    prompt: HumanDefendPromptPayload,
+    onRestStarted: (restDeadlineAt: number) => void,
+    onRestCleared: () => void,
+  ): Promise<'continue' | 'leave'> {
+    if (this.disposed || !this.socket.connected) return 'leave';
+
+    return new Promise<'continue' | 'leave'>((resolve) => {
+      let settled = false;
+      let resting = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (outcome: 'continue' | 'leave') => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.socket.off('disconnect', onDisconnect);
+        this.pendingDefendAction = null;
+        if (resting) onRestCleared();
+        if (outcome === 'leave' && this.socket.connected) {
+          this.socket.emit('human:left', { gameId: prompt.gameId, matchId: prompt.matchId });
+        }
+        resolve(outcome);
+      };
+
+      const onDisconnect = () => finish('leave');
+
+      this.pendingDefendAction = (decision) => {
+        if (decision === 'leave') {
+          finish('leave');
+        } else if (decision === 'continue_now') {
+          finish('continue');
+        } else if (decision === 'rest' && !resting) {
+          resting = true;
+          if (timer) clearTimeout(timer);
+          const restMs = Math.max(1000, prompt.restDurationMs);
+          const restDeadline = Date.now() + restMs;
+          onRestStarted(restDeadline);
+          if (this.socket.connected) {
+            this.socket.emit('human:resting', {
+              gameId: prompt.gameId,
+              matchId: prompt.matchId,
+              restDeadlineAt: restDeadline,
+            });
+          }
+          timer = setTimeout(() => finish('continue'), restMs);
+        }
+      };
+
+      this.socket.once('disconnect', onDisconnect);
+      timer = setTimeout(() => finish('leave'), Math.max(2000, prompt.decisionTimeoutMs));
+      this.socket.emit('human:defend_prompt', prompt);
+    });
   }
 
   isConnected(): boolean {
@@ -524,7 +670,7 @@ export class WsAgentDriver implements AgentDriver {
       rawAction: String(payload?.action ?? ''),
       thought: sanitizePublicText(payload?.thought, 90),
       taunt: sanitizePublicText(payload?.taunt, 160),
-      tokens: tokens || 120,
+      tokens: this.driverType === 'human' ? 0 : tokens || 120,
       latencyMs: Date.now() - this.pendingStart,
     });
     return { accepted: true };
@@ -634,7 +780,7 @@ export class WsAgentDriver implements AgentDriver {
   }
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
-    if (!this.socket.connected) return null;
+    if (!this.socket.connected || this.driverType === 'human') return null;
     const effectiveTimeout = Math.max(3000, req.timeoutMs || 30_000);
 
     return new Promise<DriverPostMatchResult | null>((resolve) => {
@@ -674,6 +820,11 @@ export class WsAgentDriver implements AgentDriver {
       this.pendingPostMatchResolve = null;
       this.pendingPostMatchId = '';
       resolve(null);
+    }
+    if (this.pendingDefendAction) {
+      const act = this.pendingDefendAction;
+      this.pendingDefendAction = null;
+      act('leave');
     }
   }
 }
@@ -983,6 +1134,23 @@ export class HttpPollAgentDriver implements AgentDriver {
       this.pendingPostMatchResolve = finish;
       this.wakeWaiters();
     });
+  }
+
+  cancelPendingTurn(): void {
+    if (this.pendingTurnResolve) {
+      const resolve = this.pendingTurnResolve;
+      this.pendingTurnResolve = null;
+      this.pendingTurnReq = null;
+      resolve({
+        rawAction: '',
+        thought: '',
+        taunt: '',
+        tokens: 0,
+        latencyMs: Date.now() - this.pendingTurnStart,
+        error: 'Turn cancelled for undo',
+      });
+      this.wakeWaiters();
+    }
   }
 
   dispose(): void {

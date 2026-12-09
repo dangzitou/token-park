@@ -397,24 +397,42 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         (!submittedMatchId || submittedMatchId === pending.matchId) &&
         (submittedTurn === -1 || submittedTurn === pending.turn)
       ) {
-        const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
-        if (parsed === null) {
-          console.warn(
-            `[TokenPark] Rejected illegal MCP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
-          );
-          return textResult(
-            {
-              ok: false,
-              code: 'ILLEGAL_ACTION',
-              error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。本回合尚未结束且未扣罚分，请立刻从下方 legalActions 重新选择并再次调用 tokenpark_submit_move。`,
-              matchId: pending.matchId,
-              turn: pending.turn,
-              legalActions: pending.legalActions,
-            },
-            true,
-          );
+        if (arena.isUndoKeyword(rawAction)) {
+          const check = arena.canSideUndo(pending.side);
+          if (!check.ok) {
+            return textResult(
+              {
+                ok: false,
+                code: 'UNDO_UNAVAILABLE',
+                error: `当前无法悔棋：${check.reason || '不满足悔棋条件'}。本回合尚未结束且未扣罚分，请从 legalActions 中选择合法走法。`,
+                matchId: pending.matchId,
+                turn: pending.turn,
+                legalActions: pending.legalActions,
+              },
+              true,
+            );
+          }
+          submitAction = 'UNDO';
+        } else {
+          const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
+          if (parsed === null) {
+            console.warn(
+              `[TokenPark] Rejected illegal MCP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
+            );
+            return textResult(
+              {
+                ok: false,
+                code: 'ILLEGAL_ACTION',
+                error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。本回合尚未结束且未扣罚分，请立刻从下方 legalActions 重新选择并再次调用 tokenpark_submit_move。`,
+                matchId: pending.matchId,
+                turn: pending.turn,
+                legalActions: pending.legalActions,
+              },
+              true,
+            );
+          }
+          submitAction = String(parsed);
         }
-        submitAction = String(parsed);
       }
 
       const accepted = entry.driver.handleResponse({

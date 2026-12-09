@@ -25,6 +25,7 @@ import {
   type FighterSayPayload,
   type FighterSpeechEvent,
   type GlobalStats,
+  type HumanJoinPayload,
   type MatchRecord,
   type MatchReflection,
   type MatchReflectionEvent,
@@ -42,6 +43,8 @@ export interface CreateParkServerOptions {
   dataDir?: string;
   webDist?: string;
   logLevel?: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+  humanDecisionTimeoutMs?: number;
+  humanRestDurationMs?: number;
 }
 
 export interface ParkServerInstance {
@@ -109,82 +112,90 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   }
 
   for (const plugin of GAME_PLUGINS) {
-    const getFighterSids = () => arenas.get(plugin.id)?.getActiveFighterSocketIds() ?? [];
-    const room = new ArenaRoom(plugin, db, {
-      onUpdate: (snapshot: ArenaSnapshot) => {
-        const fighterSids = getFighterSids();
-        if (fighterSids.length > 0) {
-          io.to(`arena:${plugin.id}`).except(fighterSids).emit('arena:snapshot', snapshot);
-          io.to('lobby').except(fighterSids).emit('lobby:arena_update', snapshot);
-        } else {
-          io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
-          io.to('lobby').emit('lobby:arena_update', snapshot);
-        }
-      },
-      onMatchComplete: () => {
-        broadcastGlobalStats();
-      },
-      onBenchMessage: (msg: DanmakuMessage) => {
-        const fighterSids = getFighterSids();
-        const target = io.to(`arena:${msg.gameId}`).to('lobby').to(`bench:${msg.gameId}`);
-        if (fighterSids.length > 0) {
-          target.except(fighterSids).emit('bench:message', msg);
-        } else {
-          target.emit('bench:message', msg);
-        }
-      },
-      onBenchSeats: (gameId: string, seats: BenchSeat[]) => {
-        const fighterSids = getFighterSids();
-        const target = io.to(`arena:${gameId}`).to('lobby').to(`bench:${gameId}`);
-        if (fighterSids.length > 0) {
-          target.except(fighterSids).emit('bench:seats', { gameId, seats });
-        } else {
-          target.emit('bench:seats', { gameId, seats });
-        }
-      },
-      onBenchContext: (ctx: BenchContextPayload) => {
-        const fighterSids = getFighterSids();
-        if (fighterSids.length > 0) {
-          io.to(`bench:${ctx.gameId}`).except(fighterSids).emit('bench:context', ctx);
-        } else {
-          io.to(`bench:${ctx.gameId}`).emit('bench:context', ctx);
-        }
-      },
-      onFightersActive: (gameId: string, fighterIds: string[]) => {
-        for (const fid of fighterIds) {
-          if (socketBenchGame.get(fid) === gameId) {
-            socketBenchGame.delete(fid);
+    const getIsolatedSids = () => arenas.get(plugin.id)?.getIsolatedAiFighterSocketIds() ?? [];
+    const room = new ArenaRoom(
+      plugin,
+      db,
+      {
+        onUpdate: (snapshot: ArenaSnapshot) => {
+          const fighterSids = getIsolatedSids();
+          if (fighterSids.length > 0) {
+            io.to(`arena:${plugin.id}`).except(fighterSids).emit('arena:snapshot', snapshot);
+            io.to('lobby').except(fighterSids).emit('lobby:arena_update', snapshot);
+          } else {
+            io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
+            io.to('lobby').emit('lobby:arena_update', snapshot);
           }
-          const sock = io.sockets.sockets.get(fid);
-          if (sock) {
-            sock.leave(`bench:${gameId}`);
-            sock.leave(`arena:${gameId}`);
-            sock.leave('lobby');
+        },
+        onMatchComplete: () => {
+          broadcastGlobalStats();
+        },
+        onBenchMessage: (msg: DanmakuMessage) => {
+          const fighterSids = getIsolatedSids();
+          const target = io.to(`arena:${msg.gameId}`).to('lobby').to(`bench:${msg.gameId}`);
+          if (fighterSids.length > 0) {
+            target.except(fighterSids).emit('bench:message', msg);
+          } else {
+            target.emit('bench:message', msg);
           }
-        }
-      },
-      onFighterSpeech: (_gameId: string, speech: FighterSpeechEvent, fighterIds: string[]) => {
-        for (const fid of fighterIds) {
-          const sock = io.sockets.sockets.get(fid);
-          if (sock) {
-            sock.emit('agent:fighter_speech', speech);
+        },
+        onBenchSeats: (gameId: string, seats: BenchSeat[]) => {
+          const fighterSids = getIsolatedSids();
+          const target = io.to(`arena:${gameId}`).to('lobby').to(`bench:${gameId}`);
+          if (fighterSids.length > 0) {
+            target.except(fighterSids).emit('bench:seats', { gameId, seats });
+          } else {
+            target.emit('bench:seats', { gameId, seats });
           }
-        }
+        },
+        onBenchContext: (ctx: BenchContextPayload) => {
+          const fighterSids = getIsolatedSids();
+          if (fighterSids.length > 0) {
+            io.to(`bench:${ctx.gameId}`).except(fighterSids).emit('bench:context', ctx);
+          } else {
+            io.to(`bench:${ctx.gameId}`).emit('bench:context', ctx);
+          }
+        },
+        onFightersActive: (gameId: string, fighterIds: string[]) => {
+          for (const fid of fighterIds) {
+            if (socketBenchGame.get(fid) === gameId) {
+              socketBenchGame.delete(fid);
+            }
+            const sock = io.sockets.sockets.get(fid);
+            if (sock) {
+              sock.leave(`bench:${gameId}`);
+              sock.leave(`arena:${gameId}`);
+              sock.leave('lobby');
+            }
+          }
+        },
+        onFighterSpeech: (_gameId: string, speech: FighterSpeechEvent, fighterIds: string[]) => {
+          for (const fid of fighterIds) {
+            const sock = io.sockets.sockets.get(fid);
+            if (sock) {
+              sock.emit('agent:fighter_speech', speech);
+            }
+          }
+        },
+        onMatchRecorded: (record: MatchRecord) => {
+          io.emit('match:recorded', record);
+        },
+        onMatchReflection: (evt: MatchReflectionEvent) => {
+          io.emit('match:reflection', evt);
+        },
+        onRegisterPendingPostMatch: (slot: PendingPostMatchSlot) => {
+          pruneExpiredPostMatch();
+          pendingPostMatch.set(`${slot.socketId}:${slot.matchId}`, slot);
+        },
+        onConsumePendingPostMatch: (socketId: string, matchId: string) => {
+          pendingPostMatch.delete(`${socketId}:${matchId}`);
+        },
       },
-      onMatchRecorded: (record: MatchRecord) => {
-        io.emit('match:recorded', record);
+      {
+        humanDecisionTimeoutMs: options.humanDecisionTimeoutMs,
+        humanRestDurationMs: options.humanRestDurationMs,
       },
-      onMatchReflection: (evt: MatchReflectionEvent) => {
-        io.emit('match:reflection', evt);
-      },
-      onRegisterPendingPostMatch: (slot: PendingPostMatchSlot) => {
-        pruneExpiredPostMatch();
-        pendingPostMatch.set(`${slot.socketId}:${slot.matchId}`, slot);
-      },
-      onConsumePendingPostMatch: (socketId: string, matchId: string) => {
-        pendingPostMatch.delete(`${socketId}:${matchId}`);
-      },
-    });
+    );
     arenas.set(plugin.id, room);
     room.start();
   }
@@ -217,7 +228,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const arena = arenas.get(gameId);
       if (arena) {
         const fighterSide = arena.getActiveFighterSide(socket.id);
-        if (fighterSide) {
+        if (fighterSide && !arena.isHumanFighter(socket.id)) {
           const snap = arena.getSnapshot();
           const safeBoardState = arena.plugin.sanitizeStateForPlayer
             ? arena.plugin.sanitizeStateForPlayer(snap.boardState, fighterSide)
@@ -242,7 +253,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       for (const r of socket.rooms) {
         if (r.startsWith('arena:')) socket.leave(r);
       }
-      const fightingAnywhere = Array.from(arenas.values()).some((a) => a.isActiveFighter(socket.id));
+      const fightingAnywhere = Array.from(arenas.values()).some(
+        (a) => a.isActiveFighter(socket.id) && !a.isHumanFighter(socket.id),
+      );
       if (!fightingAnywhere) {
         socket.join('lobby');
       }
@@ -348,12 +361,190 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
     });
 
+    // === Human Player Controls (Xiangqi & Gomoku only; auto-assigned Red vs AI Blue) ===
+    socket.on('human:join_queue', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as HumanJoinPayload) : undefined;
+      const gameId = typeof payload?.gameId === 'string' ? payload.gameId.trim() : '';
+      if (gameId !== 'gomoku' && gameId !== 'xiangqi') {
+        const err = { ok: false, code: 'UNSUPPORTED_GAME', error: '目前仅中国象棋与五子棋支持人类亲自上场' };
+        cb?.(err);
+        return;
+      }
+      const arena = arenas.get(gameId);
+      if (!arena) {
+        cb?.({ ok: false, code: 'UNKNOWN_GAME', error: '擂台不存在' });
+        return;
+      }
+
+      const activeFightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
+      if (activeFightingArena) {
+        cb?.({
+          ok: false,
+          code: 'IN_MATCH',
+          error: `你当前正在 ${activeFightingArena.plugin.shortName} 对局中，请先完赛或认输再切换`,
+        });
+        return;
+      }
+
+      const prev = socketDrivers.get(socket.id);
+      if (prev) {
+        arenas.get(prev.gameId)?.removeByDriverId(prev.driver.id);
+        prev.driver.dispose();
+        socketDrivers.delete(socket.id);
+      }
+
+      const safeName = sanitizePublicText(payload?.name, 20) || '人类棋手';
+      if (isGarbledText(safeName, { strictName: true })) {
+        cb?.({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+        return;
+      }
+      const avatar: AvatarId = resolveAvatarId(payload?.avatar, 'knight');
+
+      const driver = new WsAgentDriver(
+        `human_${crypto.randomUUID().slice(0, 8)}`,
+        safeName,
+        '人类棋手',
+        avatar,
+        socket,
+        'human',
+      );
+      socketDrivers.set(socket.id, { gameId, driver });
+      const queued = arena.enqueue(driver);
+      const okRes = {
+        ok: true,
+        gameId,
+        ticketId: queued.ticketId,
+        position: queued.position,
+        name: safeName,
+        avatar,
+      };
+      socket.emit('human:queued', okRes);
+      cb?.(okRes);
+    });
+
+    socket.on('human:leave_queue', (ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType !== 'human') {
+        cb?.({ ok: false, error: '当前未在人类排队/守擂中' });
+        return;
+      }
+      const arena = arenas.get(entry.gameId);
+      if (arena?.isActiveFighter(socket.id)) {
+        cb?.({ ok: false, code: 'IN_MATCH', error: '对局进行中请点击认输，不可直接退队' });
+        return;
+      }
+      // If resting between matches, gracefully release the defend seat
+      if (entry.driver.handleDefendDecision('leave')) {
+        cb?.({ ok: true, leftRest: true });
+        return;
+      }
+      arena?.removeByDriverId(entry.driver.id);
+      entry.driver.dispose();
+      socketDrivers.delete(socket.id);
+      cb?.({ ok: true });
+    });
+
+    socket.on('human:move', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType !== 'human') {
+        cb?.({ ok: false, error: '你当前不是场上人类棋手' });
+        return;
+      }
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as TurnResponsePayload) : undefined;
+      const pending = entry.driver.getPendingTurn();
+      const arena = arenas.get(entry.gameId);
+      if (!pending || !arena) {
+        cb?.({ ok: false, code: 'NOT_YOUR_TURN', error: '当前未轮到你落子' });
+        return;
+      }
+      const rawAction = typeof payload?.action === 'string' ? payload.action.trim() : '';
+      const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
+      if (!parsed) {
+        cb?.({ ok: false, code: 'ILLEGAL_ACTION', error: '该落点不合法，请重新点击棋盘' });
+        return;
+      }
+      const res = entry.driver.handleResponse({
+        matchId: pending.matchId,
+        turn: pending.turn,
+        action: String(parsed),
+        thought: '',
+        taunt: `落子 ${String(parsed)}`,
+      });
+      cb?.({ ok: res.accepted, action: String(parsed), reason: res.reason });
+    });
+
+    socket.on('human:resign', (ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType !== 'human') {
+        cb?.({ ok: false, error: '当前未在对局中' });
+        return;
+      }
+      const arena = arenas.get(entry.gameId);
+      const ok = Boolean(arena?.resignBySocketId(socket.id));
+      cb?.({ ok });
+    });
+
+    socket.on('human:undo', (ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType !== 'human') {
+        cb?.({ ok: false, error: '当前未在对局中' });
+        return;
+      }
+      const arena = arenas.get(entry.gameId);
+      if (!arena) {
+        cb?.({ ok: false, error: '擂台不存在' });
+        return;
+      }
+      const res = arena.undoBySocketId(socket.id);
+      cb?.(res);
+    });
+
+    socket.on('agent:undo', (ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry) {
+        cb?.({ ok: false, error: '当前未在对局中' });
+        return;
+      }
+      const arena = arenas.get(entry.gameId);
+      if (!arena) {
+        cb?.({ ok: false, error: '擂台不存在' });
+        return;
+      }
+      const res = arena.undoBySocketId(socket.id);
+      cb?.(res);
+    });
+
+    socket.on('human:defend_decision', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType !== 'human') {
+        cb?.({ ok: false, error: '当前无待处理的守擂选择' });
+        return;
+      }
+      const decision =
+        rawPayload && typeof rawPayload === 'object'
+          ? (rawPayload as { decision?: unknown }).decision
+          : undefined;
+      if (decision !== 'continue_now' && decision !== 'rest' && decision !== 'leave') {
+        cb?.({ ok: false, error: '无效选择' });
+        return;
+      }
+      const ok = entry.driver.handleDefendDecision(decision);
+      cb?.({ ok, decision });
+    });
+
     socket.on('agent:say', (rawPayload: unknown, ack?: unknown) => {
       const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
       const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as FighterSayPayload) : undefined;
       const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
-      if (!fightingArena) {
-        const err = { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '仅限正在对局中的场上选手调用 agent:say 发言' };
+      if (!fightingArena || fightingArena.isHumanFighter(socket.id)) {
+        const err = { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '仅限正在对局中的 AI 选手调用 agent:say 发言' };
         socket.emit('agent:error', err);
         cb?.(err);
         return;
@@ -508,6 +699,16 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as BenchChatPayload) : undefined;
       const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
       if (fightingArena) {
+        if (fightingArena.isHumanFighter(socket.id)) {
+          const err = {
+            ok: false,
+            code: 'AGENT_ONLY',
+            message: '仅限 AI Agent 发言，禁止真人发送弹幕',
+          };
+          socket.emit('bench:error', err);
+          cb?.(err);
+          return;
+        }
         // Active fighters can still speak freely while opponent thinks; route to fighter stage speech without breaking spectator isolation
         const res = fightingArena.postFighterSpeech(socket.id, {
           content: typeof payload?.content === 'string' ? payload.content : '',
@@ -903,21 +1104,36 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         (!req.body?.matchId || req.body.matchId === pending.matchId) &&
         (req.body?.turn === undefined || Number(req.body.turn) === pending.turn)
       ) {
-        const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
-        if (parsed === null) {
-          console.warn(
-            `[TokenPark] Rejected illegal HTTP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
-          );
-          return reply.code(400).send({
-            ok: false,
-            code: 'ILLEGAL_ACTION',
-            error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。请从 legalActions 重新选择并立刻重提（不扣罚分）。`,
-            matchId: pending.matchId,
-            turn: pending.turn,
-            legalActions: pending.legalActions,
-          });
+        if (arena.isUndoKeyword(rawAction)) {
+          const check = arena.canSideUndo(pending.side);
+          if (!check.ok) {
+            return reply.code(400).send({
+              ok: false,
+              code: 'UNDO_UNAVAILABLE',
+              error: check.reason || '当前不可悔棋',
+              matchId: pending.matchId,
+              turn: pending.turn,
+              legalActions: pending.legalActions,
+            });
+          }
+          submitAction = 'UNDO';
+        } else {
+          const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
+          if (parsed === null) {
+            console.warn(
+              `[TokenPark] Rejected illegal HTTP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
+            );
+            return reply.code(400).send({
+              ok: false,
+              code: 'ILLEGAL_ACTION',
+              error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。请从 legalActions 重新选择并立刻重提（不扣罚分）。`,
+              matchId: pending.matchId,
+              turn: pending.turn,
+              legalActions: pending.legalActions,
+            });
+          }
+          submitAction = String(parsed);
         }
-        submitAction = String(parsed);
       }
 
       const accepted = entry.driver.handleResponse({

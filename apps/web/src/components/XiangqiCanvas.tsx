@@ -1,11 +1,16 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Side } from '@token-park/shared';
 import type { XiangqiState } from '@token-park/games';
 import { sfx } from '../utils/sfx';
 
+const XIANGQI_FILES = 'abcdefghi';
+
 interface Props {
   state: XiangqiState;
   compact?: boolean;
+  interactiveSide?: Side | null;
+  legalActions?: string[];
+  onMove?: (action: string) => void;
 }
 
 interface PixelSpark {
@@ -137,11 +142,45 @@ function drawPieceDisc(
   ctx.restore();
 }
 
-export const XiangqiCanvas: React.FC<Props> = ({ state, compact = false }) => {
+export const XiangqiCanvas: React.FC<Props> = ({
+  state,
+  compact = false,
+  interactiveSide = null,
+  legalActions = [],
+  onMove,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastMoveCountRef = useRef<number>(state?.moveCount ?? 0);
   const stateRef = useRef<XiangqiState>(state);
   stateRef.current = state;
+  const [selectedSq, setSelectedSq] = useState<[number, number] | null>(null);
+  const [hoverSq, setHoverSq] = useState<[number, number] | null>(null);
+
+  const canInteract = Boolean(!compact && interactiveSide && onMove && legalActions.length > 0);
+
+  const movesByFrom = useMemo(() => {
+    const map = new Map<string, Array<{ toR: number; toC: number; action: string }>>();
+    if (!canInteract) return map;
+    for (const raw of legalActions) {
+      const m = raw.trim().toLowerCase();
+      if (m.length !== 4) continue;
+      const fromC = XIANGQI_FILES.indexOf(m[0]);
+      const fromR = 9 - Number(m[1]);
+      const toC = XIANGQI_FILES.indexOf(m[2]);
+      const toR = 9 - Number(m[3]);
+      if (fromC < 0 || toC < 0 || Number.isNaN(fromR) || Number.isNaN(toR)) continue;
+      const key = `${fromR},${fromC}`;
+      const list = map.get(key) ?? [];
+      list.push({ toR, toC, action: raw });
+      map.set(key, list);
+    }
+    return map;
+  }, [canInteract, legalActions]);
+
+  useEffect(() => {
+    setSelectedSq(null);
+    setHoverSq(null);
+  }, [state?.moveCount, canInteract]);
 
   const vfxRef = useRef<VfxState>({
     move: null,
@@ -717,6 +756,60 @@ export const XiangqiCanvas: React.FC<Props> = ({ state, compact = false }) => {
         }
       }
 
+      // === Interactive Human Selection & Legal Destination Highlights ===
+      if (canInteract) {
+        if (hoverSq && !selectedSq) {
+          const [hr, hc] = hoverSq;
+          if (movesByFrom.has(`${hr},${hc}`)) {
+            const hx = padX + hc * cellX;
+            const hy = padY + hr * cellY;
+            ctx.strokeStyle = 'rgba(255, 230, 128, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(hx - cellX * 0.45, hy - cellY * 0.45, cellX * 0.9, cellY * 0.9);
+          }
+        }
+        if (selectedSq) {
+          const [sr, sc] = selectedSq;
+          const sx = padX + sc * cellX;
+          const sy = padY + sr * cellY;
+          ctx.save();
+          ctx.strokeStyle = '#ffe680';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(sx, sy, Math.min(cellX, cellY) * 0.48, 0, Math.PI * 2);
+          ctx.stroke();
+
+          const targets = movesByFrom.get(`${sr},${sc}`) ?? [];
+          for (const t of targets) {
+            const tx = padX + t.toC * cellX;
+            const ty = padY + t.toR * cellY;
+            const hasEnemy = Boolean(cur.board[t.toR]?.[t.toC]);
+            if (hasEnemy) {
+              ctx.strokeStyle = '#ff4d42';
+              ctx.lineWidth = 3;
+              ctx.beginPath();
+              ctx.arc(tx, ty, Math.min(cellX, cellY) * 0.46, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = '#ffe680';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(tx, ty, Math.min(cellX, cellY) * 0.52, 0, Math.PI * 2);
+              ctx.stroke();
+            } else {
+              ctx.fillStyle = '#243628';
+              ctx.beginPath();
+              ctx.arc(tx, ty, 7.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#5ee07a';
+              ctx.beginPath();
+              ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        }
+      }
+
       // Referee alert strip on board when repetition / perpetual-check warning is active
       if (!compact && cur.ruleWarning) {
         const barH = 22;
@@ -741,14 +834,69 @@ export const XiangqiCanvas: React.FC<Props> = ({ state, compact = false }) => {
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [state, compact, width, height, padX, padY, cellX, cellY]);
+  }, [state, compact, width, height, padX, padY, cellX, cellY, canInteract, selectedSq, hoverSq, movesByFrom]);
+
+  const resolveSquare = (e: React.MouseEvent<HTMLCanvasElement>): [number, number] | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = ((e.clientX - rect.left) / rect.width) * width;
+    const y = ((e.clientY - rect.top) / rect.height) * height;
+    const c = Math.round((x - padX) / cellX);
+    const r = Math.round((y - padY) / cellY);
+    if (r < 0 || r > 9 || c < 0 || c > 8) return null;
+    const dx = x - (padX + c * cellX);
+    const dy = y - (padY + r * cellY);
+    if (Math.hypot(dx, dy) > Math.max(cellX, cellY) * 0.52) return null;
+    return [r, c];
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!canInteract) return;
+    setHoverSq(resolveSquare(e));
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!canInteract || !onMove) return;
+    const sq = resolveSquare(e);
+    if (!sq) {
+      setSelectedSq(null);
+      return;
+    }
+    const [r, c] = sq;
+    if (selectedSq) {
+      const targets = movesByFrom.get(`${selectedSq[0]},${selectedSq[1]}`) ?? [];
+      const hit = targets.find((t) => t.toR === r && t.toC === c);
+      if (hit) {
+        setSelectedSq(null);
+        onMove(hit.action);
+        return;
+      }
+    }
+    if (movesByFrom.has(`${r},${c}`)) {
+      setSelectedSq([r, c]);
+      sfx.cardPlay();
+    } else {
+      setSelectedSq(null);
+    }
+  };
 
   return (
     <canvas
       ref={canvasRef}
       width={width}
       height={height}
-      style={{ maxWidth: '100%', height: 'auto', display: 'block', border: compact ? 'none' : '3px solid #243628' }}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={() => setHoverSq(null)}
+      onClick={handleClick}
+      style={{
+        maxWidth: '100%',
+        height: 'auto',
+        display: 'block',
+        border: compact ? 'none' : '3px solid #243628',
+        cursor: canInteract ? 'pointer' : 'default',
+      }}
     />
   );
 };

@@ -4,14 +4,17 @@ import {
   ALL_SIDES,
   type ArenaSnapshot,
   type ArenaTimeControl,
+  type AvatarId,
   type BenchSeatsEvent,
   type CommentaryEntry,
   type DanmakuMessage,
   type GlobalStats,
+  type HumanDefendPromptPayload,
   type MatchRecord,
   type MatchReflectionEvent,
   type PlayerSlot,
   type Side,
+  type TurnRequestPayload,
 } from '@token-park/shared';
 import type { DoudizhuState, GomokuState, KofState, TankState, WerewolfState, XiangqiState } from '@token-park/games';
 import {
@@ -69,6 +72,23 @@ function formatClockMs(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatElapsedTimer(
+  startedAt: number | null | undefined,
+  endedAt: number | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!startedAt) return null;
+  const end = endedAt ?? nowMs;
+  const totalSec = Math.max(0, Math.floor((end - startedAt) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 function heatLevel(tokens: number): number {
   if (tokens <= 0) return 0;
   if (tokens < 5000) return 1;
@@ -77,12 +97,34 @@ function heatLevel(tokens: number): number {
   return 4;
 }
 
-function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
+interface HumanStageControl {
+  interactiveSide: Side | null;
+  legalActions: string[];
+  onMove: (action: string) => void;
+}
+
+function renderStageCanvas(arena: ArenaSnapshot, compact = false, humanControl?: HumanStageControl) {
   if (arena.gameId === 'gomoku') {
-    return <GomokuCanvas state={arena.boardState as GomokuState} compact={compact} />;
+    return (
+      <GomokuCanvas
+        state={arena.boardState as GomokuState}
+        compact={compact}
+        interactiveSide={!compact ? humanControl?.interactiveSide ?? null : null}
+        legalActions={!compact ? humanControl?.legalActions ?? [] : []}
+        onMove={!compact ? humanControl?.onMove : undefined}
+      />
+    );
   }
   if (arena.gameId === 'xiangqi') {
-    return <XiangqiCanvas state={arena.boardState as XiangqiState} compact={compact} />;
+    return (
+      <XiangqiCanvas
+        state={arena.boardState as XiangqiState}
+        compact={compact}
+        interactiveSide={!compact ? humanControl?.interactiveSide ?? null : null}
+        legalActions={!compact ? humanControl?.legalActions ?? [] : []}
+        onMove={!compact ? humanControl?.onMove : undefined}
+      />
+    );
   }
   if (arena.gameId === 'kof') {
     return <KofCanvas state={arena.boardState as KofState} compact={compact} beatMs={arena.suggestedBeatMs} />;
@@ -160,6 +202,21 @@ export const App: React.FC = () => {
   const [mobileShowDrawer, setMobileShowDrawer] = useState(false);
   const [dismissedRecapIds, setDismissedRecapIds] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [humanSession, setHumanSession] = useState<{
+    gameId: string;
+    ticketId: string;
+    name: string;
+    avatar: AvatarId;
+    position: number;
+    inMatch: boolean;
+    side?: Side;
+    confirmedOnServer?: boolean;
+  } | null>(null);
+  const [humanTurn, setHumanTurn] = useState<TurnRequestPayload | null>(null);
+  const [humanDefendPrompt, setHumanDefendPrompt] = useState<HumanDefendPromptPayload | null>(null);
+  const [humanRestDeadline, setHumanRestDeadline] = useState<number | null>(null);
+  const [confirmResign, setConfirmResign] = useState(false);
+  const [humanUndoNotice, setHumanUndoNotice] = useState<string | null>(null);
 
   const fetchMatchHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -223,6 +280,75 @@ export const App: React.FC = () => {
 
     s.on('arena:snapshot', (snap: ArenaSnapshot) => {
       setArenas((prev) => ({ ...prev, [snap.gameId]: snap }));
+    });
+
+    s.on('human:queued', (payload: { gameId: string; ticketId: string; position: number; name: string; avatar: AvatarId }) => {
+      setHumanSession({
+        gameId: payload.gameId,
+        ticketId: payload.ticketId,
+        name: payload.name,
+        avatar: payload.avatar,
+        position: payload.position,
+        inMatch: false,
+      });
+      setHumanTurn(null);
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(null);
+      setConfirmResign(false);
+    });
+
+    s.on('agent:match_start', (payload: { matchId: string; side: Side; opponent: string }) => {
+      setHumanSession((prev) =>
+        prev ? { ...prev, inMatch: true, side: payload.side, position: 0, confirmedOnServer: true } : prev,
+      );
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(null);
+      setConfirmResign(false);
+    });
+
+    s.on('agent:turn_request', (req: TurnRequestPayload) => {
+      setHumanTurn(req);
+      setConfirmResign(false);
+      sfx.werewolfSpeech();
+    });
+
+    s.on('agent:match_end', (payload?: { winner?: string; reason?: string }) => {
+      setHumanTurn(null);
+      setConfirmResign(false);
+      setHumanSession((prev) => {
+        if (!prev) return null;
+        if (prev.side && payload?.winner && payload.winner !== prev.side) {
+          return null;
+        }
+        return { ...prev, inMatch: false };
+      });
+    });
+
+    s.on('human:defend_prompt', (prompt: HumanDefendPromptPayload) => {
+      setHumanTurn(null);
+      setHumanRestDeadline(null);
+      setHumanDefendPrompt(prompt);
+    });
+
+    s.on('human:resting', (payload: { gameId: string; matchId: string; restDeadlineAt: number }) => {
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(payload.restDeadlineAt);
+    });
+
+    s.on('human:left', () => {
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(null);
+      setHumanTurn(null);
+      setConfirmResign(false);
+      setHumanSession(null);
+    });
+
+    s.on('disconnect', () => {
+      setHumanSession(null);
+      setHumanTurn(null);
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(null);
+      setConfirmResign(false);
     });
 
     s.on('stats:update', (nextStats: GlobalStats) => {
@@ -440,6 +566,125 @@ export const App: React.FC = () => {
       body: JSON.stringify(patch),
     });
   };
+
+  // Sync human queue position and auto-clear stale human session when no longer queued or seated
+  useEffect(() => {
+    if (!humanSession) return;
+    const snap = arenas[humanSession.gameId];
+    if (!snap) return;
+    const queueIdx = snap.queue.findIndex((q) => q.ticketId === humanSession.ticketId);
+    const seatedSide: Side | null =
+      snap.red?.driverType === 'human' && snap.red.name === humanSession.name
+        ? 'red'
+        : snap.blue?.driverType === 'human' && snap.blue.name === humanSession.name
+          ? 'blue'
+          : null;
+    if (queueIdx >= 0) {
+      if (!humanSession.confirmedOnServer || humanSession.position !== queueIdx + 1 || humanSession.inMatch) {
+        setHumanSession((prev) =>
+          prev ? { ...prev, position: queueIdx + 1, inMatch: false, confirmedOnServer: true } : prev,
+        );
+      }
+      return;
+    }
+    if (seatedSide) {
+      if (!humanSession.confirmedOnServer || humanSession.position !== 0 || humanSession.side !== seatedSide) {
+        setHumanSession((prev) =>
+          prev ? { ...prev, position: 0, side: seatedSide, confirmedOnServer: true } : prev,
+        );
+      }
+      return;
+    }
+    if (humanSession.confirmedOnServer && !humanDefendPrompt && !humanRestDeadline) {
+      setHumanSession(null);
+      setHumanTurn(null);
+    }
+  }, [arenas, humanSession, humanDefendPrompt, humanRestDeadline]);
+
+  const handleJoinHuman = useCallback(
+    async (input: { gameId: string; name: string; avatar: AvatarId }): Promise<{ ok: boolean; error?: string }> => {
+      if (!socket) return { ok: false, error: '连接尚未建立，请稍后重试' };
+      return new Promise((resolve) => {
+        socket.emit('human:join_queue', input, (ack: { ok?: boolean; error?: string; gameId?: string }) => {
+          if (ack?.ok) {
+            setView(input.gameId as ViewMode);
+            resolve({ ok: true });
+          } else {
+            resolve({ ok: false, error: ack?.error || '入队失败' });
+          }
+        });
+      });
+    },
+    [socket],
+  );
+
+  const handleHumanMove = useCallback(
+    (action: string) => {
+      if (!socket || !humanTurn) return;
+      const curTurn = humanTurn;
+      setHumanTurn(null);
+      socket.emit(
+        'human:move',
+        { matchId: curTurn.matchId, turn: curTurn.turn, action },
+        (ack: { ok?: boolean }) => {
+          if (!ack?.ok) {
+            setHumanTurn(curTurn);
+          }
+        },
+      );
+    },
+    [socket, humanTurn],
+  );
+
+  const handleHumanLeaveQueue = useCallback(() => {
+    if (!socket) return;
+    socket.emit('human:leave_queue', () => {
+      setHumanSession(null);
+      setHumanTurn(null);
+      setHumanDefendPrompt(null);
+      setHumanRestDeadline(null);
+      setConfirmResign(false);
+    });
+  }, [socket]);
+
+  const handleHumanResign = useCallback(() => {
+    if (!socket) return;
+    socket.emit('human:resign', () => {
+      setConfirmResign(false);
+      setHumanTurn(null);
+    });
+  }, [socket]);
+
+  const handleHumanUndo = useCallback(() => {
+    if (!socket) return;
+    socket.emit('human:undo', (ack?: { ok?: boolean; error?: string; remaining?: number }) => {
+      if (ack?.ok) {
+        setConfirmResign(false);
+        setHumanUndoNotice(`悔棋成功！本局剩余 ${ack.remaining ?? 0}/3 次`);
+        window.setTimeout(() => setHumanUndoNotice(null), 3000);
+      } else {
+        setHumanUndoNotice(ack?.error || '当前无法悔棋');
+        window.setTimeout(() => setHumanUndoNotice(null), 3000);
+      }
+    });
+  }, [socket]);
+
+  const handleHumanDefendDecision = useCallback(
+    (decision: 'continue_now' | 'rest' | 'leave') => {
+      if (!socket) return;
+      socket.emit('human:defend_decision', { decision }, () => {
+        if (decision === 'leave') {
+          setHumanDefendPrompt(null);
+          setHumanRestDeadline(null);
+          setHumanSession(null);
+        } else if (decision === 'continue_now') {
+          setHumanDefendPrompt(null);
+          setHumanRestDeadline(null);
+        }
+      });
+    },
+    [socket],
+  );
 
   return (
     <div className="park-shell">
@@ -889,7 +1134,11 @@ export const App: React.FC = () => {
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       <IconClock size={10} />
-                      <span>{Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+{activeArena.timeControl?.incrementSec ?? 25}s</span>
+                      <span>
+                        {formatElapsedTimer(activeArena.matchStartedAt, activeArena.matchEndedAt, nowMs)
+                          ? `已玩 ${formatElapsedTimer(activeArena.matchStartedAt, activeArena.matchEndedAt, nowMs)}`
+                          : `${Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+${activeArena.timeControl?.incrementSec ?? 25}s`}
+                      </span>
                     </span>
                   </button>
                 </div>
@@ -936,6 +1185,19 @@ export const App: React.FC = () => {
                             );
                           })()
                         )}
+                        {typeof activeArena.red.undosRemaining === 'number' && (
+                          <span
+                            title="本局剩余悔棋次数（人与 AI 同权）"
+                            style={{
+                              color: activeArena.red.undosRemaining > 0 ? '#485e4c' : '#9c8e78',
+                              fontWeight: 700,
+                              flexShrink: 0,
+                              fontSize: 10,
+                            }}
+                          >
+                            悔{activeArena.red.undosRemaining}/{activeArena.red.maxUndos ?? 3}
+                          </span>
+                        )}
                         {activeArena.turnMode === 'alternating' && activeArena.red.strikes > 0 && (
                           <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
                             罚{activeArena.red.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
@@ -981,7 +1243,15 @@ export const App: React.FC = () => {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <IconClock size={11} />
                       <span>
-                        {Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+{activeArena.timeControl?.incrementSec ?? 30}s
+                        {(() => {
+                          const elapsed = formatElapsedTimer(
+                            activeArena.matchStartedAt,
+                            activeArena.matchEndedAt,
+                            nowMs,
+                          );
+                          const rule = `${Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+${activeArena.timeControl?.incrementSec ?? 30}s`;
+                          return elapsed ? `已玩 ${elapsed} · ${rule}` : rule;
+                        })()}
                       </span>
                     </span>
                   </button>
@@ -992,7 +1262,11 @@ export const App: React.FC = () => {
                         ? `${seatedCount(activeArena)}/${activeArena.maxPlayers}`
                         : `R${activeArena.turn}`}
                     </span>
-                    <span>{formatTokens(activeArena.matchTokens)}</span>
+                    <span>
+                      {formatElapsedTimer(activeArena.matchStartedAt, activeArena.matchEndedAt, nowMs)
+                        ? `已玩 ${formatElapsedTimer(activeArena.matchStartedAt, activeArena.matchEndedAt, nowMs)}`
+                        : formatTokens(activeArena.matchTokens)}
+                    </span>
                   </div>
                 )}
 
@@ -1015,6 +1289,19 @@ export const App: React.FC = () => {
                         {activeArena.turnMode === 'alternating' && activeArena.blue.strikes > 0 && (
                           <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
                             罚{activeArena.blue.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
+                          </span>
+                        )}
+                        {typeof activeArena.blue.undosRemaining === 'number' && (
+                          <span
+                            title="本局剩余悔棋次数（人与 AI 同权）"
+                            style={{
+                              color: activeArena.blue.undosRemaining > 0 ? '#485e4c' : '#9c8e78',
+                              fontWeight: 700,
+                              flexShrink: 0,
+                              fontSize: 10,
+                            }}
+                          >
+                            悔{activeArena.blue.undosRemaining}/{activeArena.blue.maxUndos ?? 3}
                           </span>
                         )}
                         {activeArena.turnMode === 'alternating' && (
@@ -1194,8 +1481,149 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {/* Human Player Interactive Action & Rest Status Bar */}
+              {(() => {
+                const isMyHumanArena = Boolean(humanSession && humanSession.gameId === activeArena.gameId);
+                const isMyTurn = Boolean(
+                  isMyHumanArena && humanTurn && humanTurn.gameId === activeArena.gameId && activeArena.phase === 'playing',
+                );
+                const myRestMs = isMyHumanArena && humanRestDeadline ? Math.max(0, humanRestDeadline - nowMs) : 0;
+                const publicRestMs =
+                  !isMyHumanArena && activeArena.humanRestDeadline
+                    ? Math.max(0, activeArena.humanRestDeadline - nowMs)
+                    : 0;
+
+                if (isMyHumanArena && myRestMs > 0) {
+                  return (
+                    <div className="human-control-bar resting">
+                      <span className="human-control-text">
+                        守擂中场休息中 · 剩余 <strong>{formatClockMs(myRestMs)}</strong> 后自动开下一局
+                      </span>
+                      <div className="human-control-actions">
+                        <button
+                          type="button"
+                          className="px-btn sm"
+                          onClick={() => handleHumanDefendDecision('continue_now')}
+                        >
+                          休息好了，立即开战
+                        </button>
+                        <button
+                          type="button"
+                          className="px-btn subtle sm"
+                          onClick={() => handleHumanDefendDecision('leave')}
+                        >
+                          退出让位
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (isMyHumanArena && activeArena.phase === 'playing' && humanSession?.inMatch) {
+                  const mySlot = humanSession.side === 'blue' ? activeArena.blue : activeArena.red;
+                  const myUndosLeft = mySlot?.undosRemaining ?? 0;
+                  const myMaxUndos = mySlot?.maxUndos ?? 3;
+                  const canClickUndo = myUndosLeft > 0 && activeArena.turn > 0;
+                  return (
+                    <div className={`human-control-bar ${isMyTurn ? 'my-turn' : 'waiting-ai'}`}>
+                      <span className="human-control-text">
+                        {humanUndoNotice
+                          ? humanUndoNotice
+                          : isMyTurn
+                            ? `轮到你落子（执${humanTurn?.side === 'blue' ? '蓝方' : '红方'}）· 直接点击棋盘${
+                                activeArena.gameId === 'xiangqi' ? '选子，再点绿色落点' : '交叉点落子'
+                              }`
+                            : `你正在执${humanSession.side === 'blue' ? '蓝方' : '红方'}对战中 · 等待对手 AI 思考…`}
+                      </span>
+                      <div className="human-control-actions">
+                        {confirmResign ? (
+                          <>
+                            <span style={{ fontSize: 11, fontWeight: 700, color: '#b83228' }}>确定投降退出？</span>
+                            <button type="button" className="px-btn danger sm" onClick={handleHumanResign}>
+                              确定投降
+                            </button>
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              onClick={() => setConfirmResign(false)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              disabled={!canClickUndo}
+                              title={
+                                canClickUndo
+                                  ? `悔棋撤回自己上一手（本局剩余 ${myUndosLeft}/${myMaxUndos} 次，与 AI 同权）`
+                                  : myUndosLeft <= 0
+                                    ? '本局悔棋次数已用尽'
+                                    : '落子后方可使用悔棋'
+                              }
+                              onClick={handleHumanUndo}
+                            >
+                              悔棋 ({myUndosLeft}/{myMaxUndos})
+                            </button>
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              onClick={() => setConfirmResign(true)}
+                            >
+                              投降退出
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (isMyHumanArena && humanSession && !humanSession.inMatch && !humanDefendPrompt) {
+                  return (
+                    <div className="human-control-bar queued">
+                      <span className="human-control-text">
+                        {humanSession.position > 0
+                          ? `你正在人类队列中（第 ${humanSession.position} 位）· 上场自动执红方`
+                          : '你已执红方落座，等待对手加入即可开战'}
+                      </span>
+                      <div className="human-control-actions">
+                        <button type="button" className="px-btn subtle sm" onClick={handleHumanLeaveQueue}>
+                          退出排队
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (publicRestMs > 0 && activeArena.humanRestPlayerName) {
+                  return (
+                    <div className="human-control-bar resting">
+                      <span className="human-control-text">
+                        人类擂主 <strong>{activeArena.humanRestPlayerName}</strong> 中场休息中 · 剩余{' '}
+                        <strong>{formatClockMs(publicRestMs)}</strong> 后继续守擂
+                      </span>
+                    </div>
+                  );
+                }
+
+                return null;
+              })()}
+
               <div className="stage-frame">
-                {renderStageCanvas(activeArena, false)}
+                {renderStageCanvas(
+                  activeArena,
+                  false,
+                  humanTurn && humanTurn.gameId === activeArena.gameId && activeArena.phase === 'playing'
+                    ? {
+                        interactiveSide: humanTurn.side,
+                        legalActions: humanTurn.legalActions,
+                        onMove: handleHumanMove,
+                      }
+                    : undefined,
+                )}
                 <DanmakuOverlay
                   liveStream={liveDanmaku}
                   recentMessages={activeArena.danmaku}
@@ -1203,6 +1631,46 @@ export const App: React.FC = () => {
                   scopeGameId={activeArena.gameId}
                   laneCount={6}
                 />
+                {humanDefendPrompt && humanDefendPrompt.gameId === activeArena.gameId && (
+                  <div className="stage-banner-overlay" style={{ zIndex: 25 }}>
+                    <div className="stage-banner-card human-defend-card">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <IconTrophy size={24} />
+                        <div>
+                          <div style={{ fontSize: 15, fontWeight: 700 }}>
+                            守擂成功（{humanDefendPrompt.streak} 连胜）！
+                          </div>
+                          <div style={{ fontSize: 11, color: '#485e4c' }}>
+                            请在 {Math.max(0, Math.ceil((humanDefendPrompt.deadlineAt - nowMs) / 1000))} 秒内选择（超时将自动让位给排队 Agent）
+                          </div>
+                        </div>
+                      </div>
+                      <div className="human-defend-actions">
+                        <button
+                          type="button"
+                          className="px-btn sm"
+                          onClick={() => handleHumanDefendDecision('continue_now')}
+                        >
+                          继续守擂（立即开战）
+                        </button>
+                        <button
+                          type="button"
+                          className="px-btn green sm"
+                          onClick={() => handleHumanDefendDecision('rest')}
+                        >
+                          休息 3 分钟后守擂
+                        </button>
+                        <button
+                          type="button"
+                          className="px-btn subtle sm"
+                          onClick={() => handleHumanDefendDecision('leave')}
+                        >
+                          退出让位（{humanDefendPrompt.queueLength > 0 ? `${humanDefendPrompt.queueLength} 位 Agent 排队中` : '离开擂台'}）
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {activeArena.phase === 'waiting' && (
                   <div className="stage-banner-overlay">
                     <div className="stage-banner-card">
@@ -1292,7 +1760,11 @@ export const App: React.FC = () => {
                                       </span>
                                       {!refl && (
                                         <span className="settling-pending-pill">
-                                          {stillWithinGrace ? '等待提交复盘…' : '未提交复盘'}
+                                          {p.driverType === 'human'
+                                            ? '人类棋手已完赛'
+                                            : stillWithinGrace
+                                              ? '等待提交复盘…'
+                                              : '未提交复盘'}
                                         </span>
                                       )}
                                     </div>
@@ -1325,6 +1797,7 @@ export const App: React.FC = () => {
                             name: sl.name,
                             modelLabel: sl.modelLabel,
                             avatar: sl.avatar,
+                            driverType: sl.driverType,
                           }));
                   const reflections = activeArena.postMatchReflections ?? [];
                   return (
@@ -1402,7 +1875,9 @@ export const App: React.FC = () => {
                                       {outcome === 'win' ? '胜' : outcome === 'loss' ? '负' : '平'}
                                     </span>
                                     {!refl && (
-                                      <span className="settling-pending-pill active">正在撰写赛后复盘…</span>
+                                      <span className={`settling-pending-pill ${p.driverType === 'human' ? '' : 'active'}`}>
+                                        {p.driverType === 'human' ? '人类棋手已完赛' : '正在撰写赛后复盘…'}
+                                      </span>
                                     )}
                                   </div>
                                   {refl && (
@@ -1621,6 +2096,7 @@ export const App: React.FC = () => {
             setRightTab('discussion');
             setView(handle.gameId as ViewMode);
           }}
+          onJoinHuman={handleJoinHuman}
         />
       )}
 

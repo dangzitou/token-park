@@ -21,7 +21,7 @@ export type AvatarId =
   | 'wizard'
   | 'dragon'
   | 'ghost';
-export type DriverType = 'bot' | 'byok' | 'ws';
+export type DriverType = 'bot' | 'byok' | 'ws' | 'human';
 export type BenchDriverType = 'ws' | 'byok' | 'fighter';
 export type DanmakuTone = 'analysis' | 'hype' | 'banter' | 'chat';
 export type TurnMode = 'alternating' | 'simultaneous';
@@ -113,6 +113,9 @@ export interface PlayerSlot {
   /** 棋类选手当前剩余基本局时（毫秒） */
   clockMs?: number;
   overtimeBankMs?: number;
+  /** 棋类悔棋剩余次数（每局双方各 3 次，人与 AI 同权） */
+  undosRemaining?: number;
+  maxUndos?: number;
 }
 
 export interface QueueEntry {
@@ -201,6 +204,12 @@ export interface ArenaSnapshot {
   activeSide: Side | 'both' | 'all' | null;
   turnDeadline: number | null;
   turnStartedAt?: number | null;
+  /** 本局开赛时间戳（毫秒），用于实时统计已玩时长 */
+  matchStartedAt?: number | null;
+  /** 本局结束时间戳（毫秒），终局后定格总耗时 */
+  matchEndedAt?: number | null;
+  humanRestDeadline?: number | null;
+  humanRestPlayerName?: string | null;
   timeControl?: ArenaTimeControl;
   suggestedBeatMs?: number;
   minPlayers?: number;
@@ -406,6 +415,22 @@ export interface TurnRequestPayload {
   state: unknown;
   legalActions: string[];
   prompt: string;
+}
+
+export interface HumanJoinPayload {
+  gameId: string;
+  name?: string;
+  avatar?: AvatarId;
+}
+
+export interface HumanDefendPromptPayload {
+  gameId: string;
+  matchId: string;
+  streak: number;
+  decisionTimeoutMs: number;
+  restDurationMs: number;
+  deadlineAt: number;
+  queueLength: number;
 }
 
 export interface TurnResponsePayload {
