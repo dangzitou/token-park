@@ -2378,10 +2378,51 @@ canvas {
     grid-column: 1 / -1;
     order: -1;
     flex-direction: row;
+    flex-wrap: wrap;
     justify-content: center;
-    gap: 10px;
-    padding: 4px 10px;
+    row-gap: 2px;
+    column-gap: 8px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+    line-height: 1.3;
+  }
+
+  .human-control-bar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 6px 8px;
+    gap: 6px;
     font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .human-control-actions {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .human-control-actions .px-btn.sm {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+
+  .human-defend-card {
+    width: 96%;
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .human-defend-actions .px-btn.sm {
+    min-height: 36px;
+    font-size: 12.5px;
+  }
+
+  .stage-frame canvas {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+    user-select: none;
   }
 
   .fighter-pill {
@@ -2401,7 +2442,7 @@ canvas {
 
   .fighter-sub {
     font-size: 10px;
-    gap: 4px;
+    gap: 3px;
   }
 
   .stage-banner-overlay {

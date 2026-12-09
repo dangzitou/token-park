@@ -224,6 +224,8 @@ export const GomokuCanvas: React.FC<Props> = ({
         display: 'block',
         border: compact ? 'none' : '3px solid #243628',
         cursor: canInteract ? 'pointer' : 'default',
+        touchAction: 'manipulation',
+        userSelect: 'none',
       }}
     />
   );

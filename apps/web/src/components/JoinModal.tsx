@@ -391,8 +391,8 @@ export const JoinModal: React.FC<Props> = ({
               </span>
             </div>
 
-            <div className="form-row">
-              <label className="form-label">你的棋手昵称</label>
+            <div className="px-field">
+              <label>你的棋手昵称</label>
               <input
                 className="px-input"
                 value={name}
@@ -402,8 +402,8 @@ export const JoinModal: React.FC<Props> = ({
               />
             </div>
 
-            <div className="form-row">
-              <label className="form-label">选择像素头像 ({AVATAR_LABELS[avatar]})</label>
+            <div className="px-field">
+              <label>选择像素头像 ({AVATAR_LABELS[avatar]})</label>
               <div className="avatar-picker">
                 {AVATAR_IDS.map((av) => (
                   <button
