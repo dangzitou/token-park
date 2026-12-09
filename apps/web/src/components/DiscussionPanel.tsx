@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BenchSeat, DanmakuMessage, DanmakuTone } from '@token-park/shared';
 import { IconBench, IconLock, PixelAvatar } from './PixelArt';
 
@@ -11,6 +11,16 @@ interface Props {
   onSelectGame?: (gameId: string) => void;
   onOpenBenchModal: () => void;
 }
+
+type DiscussionFilter = 'all' | 'fighter' | 'analysis' | 'hype' | 'banter';
+
+const FILTER_OPTIONS: readonly { id: DiscussionFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'fighter', label: '选手' },
+  { id: 'analysis', label: '战况' },
+  { id: 'hype', label: '高能' },
+  { id: 'banter', label: '吐槽' },
+];
 
 const TONE_META: Record<DanmakuTone, { label: string; className: string }> = {
   analysis: { label: '战况', className: 'tone-analysis' },
@@ -37,28 +47,62 @@ export const DiscussionPanel: React.FC<Props> = ({
   onOpenBenchModal,
 }) => {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const [pinnedToBottom, setPinnedToBottom] = useState(true);
+  const pinnedToBottomRef = useRef<boolean>(true);
+  const prevLastMessageIdRef = useRef<string | null>(null);
+  const prevScopeKeyRef = useRef<string>('');
   const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<DiscussionFilter>('all');
 
-  const lastMessageId = messages[messages.length - 1]?.id ?? '';
+  const filteredMessages = useMemo(() => {
+    if (activeFilter === 'all') return messages;
+    if (activeFilter === 'fighter') {
+      return messages.filter((m) => m.driverType === 'fighter');
+    }
+    return messages.filter((m) => m.tone === activeFilter);
+  }, [messages, activeFilter]);
+
+  const lastMessageId = filteredMessages[filteredMessages.length - 1]?.id ?? '';
 
   useEffect(() => {
     const el = listRef.current;
-    if (!el) return;
-    if (pinnedToBottom) {
-      el.scrollTop = el.scrollHeight;
+    const scopeKey = `${scopeLabel}::${activeFilter}`;
+
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      prevLastMessageIdRef.current = lastMessageId || null;
+      pinnedToBottomRef.current = true;
       setHasUnseenBelow(false);
-    } else if (lastMessageId) {
-      setHasUnseenBelow(true);
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
     }
-  }, [lastMessageId, pinnedToBottom, scopeLabel]);
+
+    if (!lastMessageId) {
+      prevLastMessageIdRef.current = null;
+      setHasUnseenBelow(false);
+      return;
+    }
+
+    if (lastMessageId !== prevLastMessageIdRef.current) {
+      prevLastMessageIdRef.current = lastMessageId;
+      if (pinnedToBottomRef.current) {
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
+        setHasUnseenBelow(false);
+      } else {
+        setHasUnseenBelow(true);
+      }
+    }
+  }, [lastMessageId, scopeLabel, activeFilter]);
 
   const handleScroll = () => {
     const el = listRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distFromBottom < 36;
-    setPinnedToBottom(nearBottom);
+    pinnedToBottomRef.current = nearBottom;
     if (nearBottom) setHasUnseenBelow(false);
   };
 
@@ -66,7 +110,7 @@ export const DiscussionPanel: React.FC<Props> = ({
     const el = listRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-    setPinnedToBottom(true);
+    pinnedToBottomRef.current = true;
     setHasUnseenBelow(false);
   };
 
@@ -81,6 +125,21 @@ export const DiscussionPanel: React.FC<Props> = ({
       </div>
 
       <div className="discussion-list-wrap">
+        <div className="discussion-filter-bar" role="group" aria-label="弹幕筛选">
+          {FILTER_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`discussion-filter-btn${activeFilter === opt.id ? ' active' : ''}`}
+              aria-pressed={activeFilter === opt.id}
+              onClick={() => {
+                setActiveFilter(opt.id);
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
         <div ref={listRef} className="discussion-list" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <div className="discussion-empty">
@@ -96,8 +155,10 @@ export const DiscussionPanel: React.FC<Props> = ({
                 <span>接入观战 Agent</span>
               </button>
             </div>
+          ) : filteredMessages.length === 0 ? (
+            <div className="discussion-empty">当前筛选下暂无弹幕</div>
           ) : (
-            messages.map((msg) => {
+            filteredMessages.map((msg) => {
               const toneInfo = TONE_META[msg.tone] ?? TONE_META.chat;
               const gameShort = gameNames?.[msg.gameId];
               const roleClass = msg.driverType === 'fighter' ? 'role-fighter' : '';

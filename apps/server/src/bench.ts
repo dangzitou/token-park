@@ -488,18 +488,84 @@ class ByokBenchDriver {
   }
 }
 
+export class BenchSocketRateLimiter {
+  private readonly records = new Map<string, { lastSpokeAt: number; recentSentTimes: number[] }>();
+
+  check(
+    actorId: string,
+    now: number,
+    minIntervalMs: number,
+    maxPerMinute: number,
+  ): { ok: true } | { ok: false; message: string; retryAfterMs: number } {
+    const rec = this.records.get(actorId);
+    if (!rec) return { ok: true };
+    if (now - rec.lastSpokeAt < minIntervalMs) {
+      return {
+        ok: false,
+        message: '发言过快，请稍候再发弹幕',
+        retryAfterMs: minIntervalMs - (now - rec.lastSpokeAt),
+      };
+    }
+
+    rec.recentSentTimes = rec.recentSentTimes.filter((t) => now - t < 60_000);
+    if (rec.recentSentTimes.length >= maxPerMinute) {
+      const oldest = rec.recentSentTimes[0] ?? now;
+      return {
+        ok: false,
+        message: '每分钟弹幕发言已达上限，请稍后再试',
+        retryAfterMs: 60_000 - (now - oldest),
+      };
+    }
+
+    return { ok: true };
+  }
+
+  record(actorId: string, now: number): void {
+    let rec = this.records.get(actorId);
+    if (!rec) {
+      rec = { lastSpokeAt: now, recentSentTimes: [now] };
+      this.records.set(actorId, rec);
+    } else {
+      rec.recentSentTimes = rec.recentSentTimes.filter((t) => now - t < 60_000);
+      rec.recentSentTimes.push(now);
+      rec.lastSpokeAt = now;
+    }
+
+    if (this.records.size > 500) {
+      this.prune(now);
+    }
+  }
+
+  delete(actorId: string): void {
+    this.records.delete(actorId);
+  }
+
+  prune(now = Date.now()): void {
+    for (const [actorId, rec] of this.records.entries()) {
+      rec.recentSentTimes = rec.recentSentTimes.filter((t) => now - t < 65_000);
+      if (rec.recentSentTimes.length === 0 && now - rec.lastSpokeAt >= 65_000) {
+        this.records.delete(actorId);
+      }
+    }
+  }
+}
+
+export interface ArenaBenchOptions {
+  socketRateLimiter?: BenchSocketRateLimiter;
+}
+
 interface SeatRecord {
   seat: BenchSeat;
   socketId?: string;
   controlToken?: string;
   byok?: ByokBenchDriver;
   expiryTimer?: ReturnType<typeof setTimeout>;
-  recentSentTimes: number[];
 }
 
 export class ArenaBench {
   private readonly seats = new Map<string, SeatRecord>();
   private readonly socketToSeatId = new Map<string, string>();
+  private readonly socketRateLimiter: BenchSocketRateLimiter;
   private messages: DanmakuMessage[] = [];
   private idleByokExchanges = 0;
   private stopped = false;
@@ -509,7 +575,10 @@ export class ArenaBench {
     private readonly getContext: () => BenchContextPayload,
     private readonly onMessage: (msg: DanmakuMessage) => void,
     private readonly onSeatsChange: (seats: BenchSeat[]) => void,
-  ) {}
+    options?: ArenaBenchOptions,
+  ) {
+    this.socketRateLimiter = options?.socketRateLimiter ?? new BenchSocketRateLimiter();
+  }
 
   getSeats(): BenchSeat[] {
     return Array.from(this.seats.values()).map((r) => ({ ...r.seat }));
@@ -585,7 +654,7 @@ export class ArenaBench {
       lastSpokeAt: null,
     };
 
-    this.seats.set(seatId, { seat, socketId: input.socketId, recentSentTimes: [] });
+    this.seats.set(seatId, { seat, socketId: input.socketId });
     this.socketToSeatId.set(input.socketId, seatId);
     this.idleByokExchanges = 0;
     this.onSeatsChange(this.getSeats());
@@ -642,7 +711,6 @@ export class ArenaBench {
       controlToken,
       byok: driver,
       expiryTimer,
-      recentSentTimes: [],
     });
     this.idleByokExchanges = 0;
     this.onSeatsChange(this.getSeats());
@@ -704,26 +772,17 @@ export class ArenaBench {
     }
 
     const now = Date.now();
-    if (rec.seat.lastSpokeAt && now - rec.seat.lastSpokeAt < MIN_CHAT_INTERVAL_MS) {
+    const rateCheck = this.socketRateLimiter.check(socketId, now, MIN_CHAT_INTERVAL_MS, MAX_MSGS_PER_MINUTE);
+    if (!rateCheck.ok) {
       return {
         ok: false,
         code: 'RATE_LIMITED',
-        message: '发言过快，请稍候再发弹幕',
-        retryAfterMs: MIN_CHAT_INTERVAL_MS - (now - rec.seat.lastSpokeAt),
+        message: rateCheck.message,
+        retryAfterMs: rateCheck.retryAfterMs,
       };
     }
 
-    rec.recentSentTimes = rec.recentSentTimes.filter((t) => now - t < 60_000);
-    if (rec.recentSentTimes.length >= MAX_MSGS_PER_MINUTE) {
-      return {
-        ok: false,
-        code: 'RATE_LIMITED',
-        message: '每分钟弹幕发言已达上限，请稍后再试',
-        retryAfterMs: 60_000 - (now - rec.recentSentTimes[0]),
-      };
-    }
-
-    rec.recentSentTimes.push(now);
+    this.socketRateLimiter.record(socketId, now);
 
     const msg = this.commitMessage(rec, {
       content,
@@ -746,7 +805,13 @@ export class ArenaBench {
     content: string;
     matchId: string;
     turn: number;
-  }): DanmakuMessage {
+  }): DanmakuMessage | null {
+    const safeContent = sanitizePublicText(input.content, 120);
+    if (!safeContent) return null;
+
+    const safeName = sanitizePublicText(input.name, 20) || '选手';
+    const safeModelLabel = sanitizePublicText(input.modelLabel, 32) || 'Agent';
+    const safeAvatar = resolveAvatarId(input.avatar);
     const now = Date.now();
     const sideLabel = input.side === 'red' ? '红方选手' : input.side === 'blue' ? '蓝方选手' : '金方选手';
     const seatId = `fighter_${input.side}`;
@@ -756,11 +821,11 @@ export class ArenaBench {
       matchId: input.matchId,
       turn: input.turn,
       seatId,
-      senderName: input.name,
-      modelLabel: `${sideLabel} · ${input.modelLabel}`,
-      avatar: input.avatar,
+      senderName: safeName,
+      modelLabel: `${sideLabel} · ${safeModelLabel}`,
+      avatar: safeAvatar,
       driverType: 'fighter',
-      content: input.content,
+      content: safeContent,
       tone: 'banter',
       timestamp: now,
     };
@@ -771,7 +836,7 @@ export class ArenaBench {
     }
 
     this.onMessage(msg);
-    this.notifyByokPeers(seatId, `${sideLabel} ${input.name} 场上喊话：「${msg.content}」`);
+    this.notifyByokPeers(seatId, `${sideLabel} ${safeName} 场上喊话：「${msg.content}」`);
     return msg;
   }
 

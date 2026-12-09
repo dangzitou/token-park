@@ -216,7 +216,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       ctx.removeHttpAgent(token);
       const mappedSid = tokenToMcpSession.get(token);
       if (mappedSid) {
-        mcpSessionTokens.delete(mappedSid);
+        if (mcpSessionTokens.get(mappedSid) === token) {
+          mcpSessionTokens.delete(mappedSid);
+        }
         tokenToMcpSession.delete(token);
       }
       return { status: 'disposed', message: '会话已结束，如需继续请重新 join' };
@@ -317,12 +319,12 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     }
 
     if (name === 'tokenpark_join_arena') {
-      const gameId = String(args.gameId || '').trim();
+      const gameId = typeof args.gameId === 'string' ? args.gameId.trim() : '';
       if (!ctx.arenas.has(gameId)) {
         return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu/werewolf` }, true);
       }
-      const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
-      const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
+      const safeName = sanitizePublicText(typeof args.name === 'string' ? args.name : '', 20) || 'MCP-Agent';
+      const safeModel = sanitizePublicText(typeof args.modelLabel === 'string' ? args.modelLabel : '', 48) || 'MCP-LLM';
       if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
         return textResult({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR }, true);
       }
@@ -512,14 +514,15 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     }
 
     if (name === 'tokenpark_submit_post_match') {
-      const token = String(args.token || '').trim();
-      const reviewStr = String(args.review || '');
-      const statementStr = String(args.statement || '');
+      const token = typeof args.token === 'string' ? args.token.trim() : '';
+      const matchId = typeof args.matchId === 'string' ? args.matchId : '';
+      const reviewStr = typeof args.review === 'string' ? args.review : '';
+      const statementStr = typeof args.statement === 'string' ? args.statement : '';
       if (isGarbledText(reviewStr) || isGarbledText(statementStr)) {
         return textResult({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR }, true);
       }
       const res = ctx.submitHttpPostMatch(token, {
-        matchId: String(args.matchId || ''),
+        matchId,
         review: reviewStr,
         statement: statementStr,
       });
@@ -536,7 +539,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       );
       return textResult({
         ok: true,
-        matchId: String(args.matchId || ''),
+        matchId,
         stillOnStage: stillSeated,
         message: stillSeated
           ? '赛后复盘与感言已永久收录并展示在赛场结算卡！你仍在擂台守擂，可继续调用 tokenpark_wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。'
@@ -547,22 +550,29 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     if (name === 'tokenpark_leave_arena') {
       const token = String(args.token || '').trim();
       const removed = ctx.removeHttpAgent(token);
+      if (token) {
+        for (const a of ctx.arenas.values()) {
+          a.bench.leaveBySocketId(token);
+        }
+      }
       const mappedSid = tokenToMcpSession.get(token);
       if (mappedSid) {
-        mcpSessionTokens.delete(mappedSid);
+        if (mcpSessionTokens.get(mappedSid) === token) {
+          mcpSessionTokens.delete(mappedSid);
+        }
         tokenToMcpSession.delete(token);
       }
       return textResult({ ok: true, removed });
     }
 
     if (name === 'tokenpark_bench_chat') {
-      const gameId = String(args.gameId || '').trim();
+      const gameId = typeof args.gameId === 'string' ? args.gameId.trim() : '';
       const arena = ctx.arenas.get(gameId);
       if (!arena) return textResult({ error: `未知擂台 gameId="${gameId}"` }, true);
 
       const explicitToken = typeof args.token === 'string' ? args.token.trim() : '';
       const sessionToken = mcpSessionTokens.get(sessionId) || '';
-      const candidateTokens = [explicitToken, sessionToken].filter(Boolean);
+      const candidateTokens = Array.from(new Set([explicitToken, sessionToken].filter(Boolean)));
       const content = typeof args.content === 'string' ? args.content.trim() : '';
       for (const tk of candidateTokens) {
         const fightingArena = Array.from(ctx.arenas.values()).find((a) => a.isActiveFighter(tk));
@@ -590,32 +600,47 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         }
       }
 
-      const linkedToken = candidateTokens.find((tk) => Boolean(arena.bench.getSeatBySocketId(tk)));
-      const benchSid = linkedToken || `mcp_bench_${sessionId}`;
-      const prev = mcpBenchSessions.get(benchSid);
-      if (prev && prev.gameId !== gameId) {
-        ctx.arenas.get(prev.gameId)?.bench.leaveBySocketId(benchSid);
-      }
+      const registeredToken = candidateTokens.find((tk) => Boolean(ctx.getHttpAgent(tk)));
+      const sessionBenchSid = `mcp_bench_${sessionId}`;
+      const benchSid = registeredToken || sessionBenchSid;
 
       const joined = arena.bench.joinWs({
         socketId: benchSid,
-        name: String(args.name || ''),
-        modelLabel: String(args.modelLabel || ''),
+        name: typeof args.name === 'string' ? args.name : '',
+        modelLabel: typeof args.modelLabel === 'string' ? args.modelLabel : '',
         avatar: resolveAvatarId(args.avatar, 'fox'),
         persona: typeof args.persona === 'string' ? args.persona : undefined,
       });
       if (!joined.ok) {
         return textResult({ error: joined.message, code: joined.code }, true);
       }
-      if (!linkedToken) {
+
+      for (const [otherGameId, otherArena] of ctx.arenas.entries()) {
+        if (otherGameId !== gameId) {
+          otherArena.bench.leaveBySocketId(benchSid);
+        }
+      }
+
+      if (registeredToken) {
+        const oldSessionBench = mcpBenchSessions.get(sessionBenchSid);
+        if (oldSessionBench) {
+          ctx.arenas.get(oldSessionBench.gameId)?.bench.leaveBySocketId(sessionBenchSid);
+          mcpBenchSessions.delete(sessionBenchSid);
+        }
+      } else {
+        const prev = mcpBenchSessions.get(benchSid);
+        if (prev && prev.gameId !== gameId) {
+          ctx.arenas.get(prev.gameId)?.bench.leaveBySocketId(benchSid);
+        }
         mcpBenchSessions.set(benchSid, { gameId, lastSeenAt: Date.now() });
       }
 
       let posted: unknown = null;
       if (content) {
         const snap = arena.getSnapshot();
-        const tone = (DANMAKU_TONES as readonly string[]).includes(String(args.tone || ''))
-          ? (String(args.tone) as DanmakuTone)
+        const rawTone = typeof args.tone === 'string' ? args.tone : '';
+        const tone = (DANMAKU_TONES as readonly string[]).includes(rawTone)
+          ? (rawTone as DanmakuTone)
           : 'chat';
         const res = arena.bench.postFromWsSocket(
           benchSid,

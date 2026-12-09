@@ -521,7 +521,9 @@ export function resolveAvatarId(raw: unknown, fallback: AvatarId = 'star'): Avat
   if ((AVATAR_IDS as readonly string[]).includes(key)) {
     return key as AvatarId;
   }
-  return AVATAR_ALIAS_MAP[key] ?? fallback;
+  return Object.prototype.hasOwnProperty.call(AVATAR_ALIAS_MAP, key)
+    ? AVATAR_ALIAS_MAP[key]
+    : fallback;
 }
 export const DANMAKU_TONES: DanmakuTone[] = ['analysis', 'hype', 'banter', 'chat'];
 
@@ -534,12 +536,28 @@ export function computeEloDelta(winnerElo: number, loserElo: number, isDraw = fa
 }
 
 export function sanitizePublicText(input: unknown, maxLen: number): string {
-  if (typeof input !== 'string' || !input) return '';
-  return input
+  if (typeof input !== 'string' || !input || maxLen <= 0) return '';
+  const hardCap = Math.max(maxLen * 8, 256);
+  let raw = input.length > hardCap ? input.slice(0, hardCap) : input;
+  if (raw.length > 0) {
+    const lastCode = raw.charCodeAt(raw.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      raw = raw.slice(0, -1);
+    }
+  }
+  const cleaned = raw
+    .normalize('NFC')
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-    .slice(0, maxLen);
+    .replace(
+      /[\p{Cc}\p{Cf}\p{Cs}\p{Me}\u034F\u115F\u1160\u180E\u2800\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu,
+      '',
+    )
+    .replace(/\p{Mn}{2,}/gu, (m) => Array.from(m)[0] ?? '')
+    .replace(/(^|\s)\p{Mn}+/gu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return Array.from(cleaned).slice(0, maxLen).join('').trim();
 }
 
 export const GARBLED_TEXT_ERROR =

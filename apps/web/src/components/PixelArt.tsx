@@ -440,6 +440,20 @@ export const IconDanmakuOff: React.FC<IconProps> = ({ size = 14 }) => (
   </svg>
 );
 
+export const IconDanmakuSettings: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="1" y="2" width="14" height="2" fill="#243628" />
+    <rect x="3" y="1" width="5" height="4" fill="#243628" />
+    <rect x="4" y="2" width="3" height="2" fill="#f5ce54" />
+    <rect x="1" y="7" width="14" height="2" fill="#243628" />
+    <rect x="8" y="6" width="5" height="4" fill="#243628" />
+    <rect x="9" y="7" width="3" height="2" fill="#f4edd7" />
+    <rect x="1" y="12" width="14" height="2" fill="#243628" />
+    <rect x="3" y="11" width="5" height="4" fill="#243628" />
+    <rect x="4" y="12" width="3" height="2" fill="#f5ce54" />
+  </svg>
+);
+
 export const IconBench: React.FC<IconProps> = ({ size = 15 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     <rect x="2" y="4" width="12" height="3" fill="#c8945c" stroke="#243628" strokeWidth="1.2" />

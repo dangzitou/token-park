@@ -27,7 +27,7 @@ import {
 } from '@token-park/shared';
 import { HttpPollAgentDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
-import { ArenaBench, buildSpectatorBoardSummary } from './bench.js';
+import { ArenaBench, buildSpectatorBoardSummary, type BenchSocketRateLimiter } from './bench.js';
 
 export interface PendingPostMatchSlot {
   socketId: string;
@@ -39,6 +39,10 @@ export interface PendingPostMatchSlot {
   avatar: AvatarId;
   outcome: 'win' | 'loss' | 'draw';
   expiresAt: number;
+}
+
+export interface ArenaRoomOptions {
+  benchRateLimiter?: BenchSocketRateLimiter;
 }
 
 export interface ArenaRoomCallbacks {
@@ -71,6 +75,7 @@ const HUMAN_REST_DURATION_MS = 180_000;
 export interface ArenaRoomOptions {
   humanDecisionTimeoutMs?: number;
   humanRestDurationMs?: number;
+  benchRateLimiter?: BenchSocketRateLimiter;
 }
 
 export class ArenaRoom {
@@ -158,6 +163,7 @@ export class ArenaRoom {
       () => this.getBenchContext(),
       (msg) => this.callbacks.onBenchMessage?.(msg),
       (seats) => this.callbacks.onBenchSeats?.(this.plugin.id, seats),
+      { socketRateLimiter: options?.benchRateLimiter },
     );
   }
 
@@ -376,40 +382,33 @@ export class ArenaRoom {
 
     const now = Date.now();
     const rateKey = slot.id;
-    let rate = this.fighterSpeechRates.get(rateKey);
-    if (!rate) {
-      rate = { lastSpokeAt: 0, recentSentTimes: [] };
-      this.fighterSpeechRates.set(rateKey, rate);
+    const existingRate = this.fighterSpeechRates.get(rateKey);
+    if (existingRate) {
+      if (existingRate.lastSpokeAt && now - existingRate.lastSpokeAt < 1500) {
+        return {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message: '场上发言过快，请稍候再说',
+          retryAfterMs: 1500 - (now - existingRate.lastSpokeAt),
+        };
+      }
+      existingRate.recentSentTimes = existingRate.recentSentTimes.filter((t) => now - t < 60_000);
+      if (existingRate.recentSentTimes.length >= 16) {
+        return {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message: '每分钟场上发言已达上限，请稍后再说',
+          retryAfterMs: 60_000 - (now - existingRate.recentSentTimes[0]),
+        };
+      }
+      existingRate.lastSpokeAt = now;
+      existingRate.recentSentTimes.push(now);
+    } else {
+      this.fighterSpeechRates.set(rateKey, { lastSpokeAt: now, recentSentTimes: [now] });
     }
-    if (rate.lastSpokeAt && now - rate.lastSpokeAt < 1500) {
-      return {
-        ok: false,
-        code: 'RATE_LIMITED',
-        message: '场上发言过快，请稍候再说',
-        retryAfterMs: 1500 - (now - rate.lastSpokeAt),
-      };
+    if (this.fighterSpeechRates.size > 64) {
+      this.pruneFighterSpeechRates(now);
     }
-    rate.recentSentTimes = rate.recentSentTimes.filter((t) => now - t < 60_000);
-    if (rate.recentSentTimes.length >= 16) {
-      return {
-        ok: false,
-        code: 'RATE_LIMITED',
-        message: '每分钟场上发言已达上限，请稍后再说',
-        retryAfterMs: 60_000 - (now - rate.recentSentTimes[0]),
-      };
-    }
-    rate.lastSpokeAt = now;
-    rate.recentSentTimes.push(now);
-
-    const entry = this.pushCommentary({
-      side,
-      speaker: slot.name,
-      avatar: slot.avatar,
-      thought,
-      taunt: content,
-      turn: this.turn,
-      tokens: 0,
-    });
 
     const danmaku = this.bench.postFromFighter({
       side,
@@ -419,6 +418,19 @@ export class ArenaRoom {
       content,
       matchId: this.matchId,
       turn: this.turn,
+    });
+    if (!danmaku) {
+      return { ok: false, code: 'EMPTY_CONTENT', message: '发言内容不能为空' };
+    }
+
+    const entry = this.pushCommentary({
+      side,
+      speaker: slot.name,
+      avatar: slot.avatar,
+      thought,
+      taunt: content,
+      turn: this.turn,
+      tokens: 0,
     });
 
     const speech: FighterSpeechEvent = {
@@ -578,7 +590,20 @@ export class ArenaRoom {
     this.spectatorCount = count;
   }
 
+  private pruneFighterSpeechRates(now: number): void {
+    for (const [key, entry] of this.fighterSpeechRates.entries()) {
+      entry.recentSentTimes = entry.recentSentTimes.filter((t) => now - t < 65_000);
+      if (entry.recentSentTimes.length === 0 && now - entry.lastSpokeAt >= 65_000) {
+        this.fighterSpeechRates.delete(key);
+      }
+    }
+  }
+
   private clearSide(side: Side): void {
+    const slotId = this.slots[side]?.id;
+    if (slotId) {
+      this.fighterSpeechRates.delete(slotId);
+    }
     this.drivers[side]?.dispose();
     this.drivers[side] = null;
     this.tickets[side] = null;
@@ -821,6 +846,7 @@ export class ArenaRoom {
     this.running = false;
     this.notifyWaiter();
     this.bench.stop();
+    this.fighterSpeechRates.clear();
     for (const side of this.supportedSides) this.clearSide(side);
     for (const q of this.queue) q.driver.dispose();
     this.queue = [];
@@ -1702,7 +1728,6 @@ export class ArenaRoom {
           this.clearSide(s);
         }
       }
-
       // If a human player won and is defending the arena, let them choose: continue immediately, rest up to 3 min, or vacate for queued Agents
       for (const s of activeSides) {
         const drv = this.drivers[s];
@@ -1752,6 +1777,7 @@ export class ArenaRoom {
           }
         }
       }
+      this.pruneFighterSpeechRates(Date.now());
     }
   }
 }
