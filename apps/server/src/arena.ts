@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
   ALL_SIDES,
+  GARBLED_TEXT_ERROR,
+  isGarbledText,
   sanitizePublicText,
   type ArenaPhase,
   type ArenaSnapshot,
@@ -218,7 +220,12 @@ export class ArenaRoom {
     if (!content) {
       return { ok: false, code: 'EMPTY_CONTENT', message: '发言内容不能为空' };
     }
-    const thought = sanitizePublicText(input?.thought, 90) || undefined;
+    if (isGarbledText(content)) {
+      console.warn(`[TokenPark] Blocked garbled fighter speech: game=${this.plugin.id} player=${slot.name} content=${JSON.stringify(content)}`);
+      return { ok: false, code: 'GARBLED_TEXT', message: GARBLED_TEXT_ERROR };
+    }
+    const rawThought = sanitizePublicText(input?.thought, 90);
+    const thought = rawThought && !isGarbledText(rawThought) ? rawThought : undefined;
 
     const now = Date.now();
     const rateKey = slot.id;
@@ -671,14 +678,16 @@ export class ArenaRoom {
           effectiveTaunt = sanitizePublicText(res.rawAction, 160);
         }
       }
+      const cleanThought = res.thought && !isGarbledText(res.thought) ? res.thought : '';
+      const cleanTaunt = effectiveTaunt && !isGarbledText(effectiveTaunt) ? effectiveTaunt : '';
       const isSecret = Boolean(this.plugin.isSecretPhase?.(this.boardState));
       this.pushCommentary(
         {
           side,
           speaker: slot.name,
           avatar: slot.avatar,
-          thought: thinkNote ? `${thinkNote}${res.thought || ''}`.trim() : res.thought || undefined,
-          taunt: effectiveTaunt || `执行招式 ${parsed}`,
+          thought: thinkNote ? `${thinkNote}${cleanThought}`.trim() : cleanThought || undefined,
+          taunt: cleanTaunt || `执行招式 ${parsed}`,
           turn: this.turn + 1,
           tokens: res.tokens,
         },
@@ -687,7 +696,7 @@ export class ArenaRoom {
       return {
         action: String(parsed),
         forfeited: false,
-        meta: { thought: res.thought || undefined, taunt: effectiveTaunt || undefined, playerName: slot.name },
+        meta: { thought: cleanThought || undefined, taunt: cleanTaunt || undefined, playerName: slot.name },
       };
     }
 

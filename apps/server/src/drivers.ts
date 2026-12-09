@@ -1,5 +1,6 @@
 import type { Socket } from 'socket.io';
 import {
+  isGarbledText,
   sanitizePublicText,
   type AvatarId,
   type DriverType,
@@ -619,6 +620,7 @@ export class WsAgentDriver implements AgentDriver {
     const safeReview = sanitizePublicText(payload.review, 280);
     const safeStatement = sanitizePublicText(payload.statement, 120);
     if (!safeReview && !safeStatement) return false;
+    if (isGarbledText(safeReview) || isGarbledText(safeStatement)) return false;
     const resolve = this.pendingPostMatchResolve;
     this.pendingPostMatchResolve = null;
     this.pendingPostMatchId = '';
@@ -945,6 +947,7 @@ export class HttpPollAgentDriver implements AgentDriver {
     const safeReview = sanitizePublicText(payload.review, 280);
     const safeStatement = sanitizePublicText(payload.statement, 120);
     if (!safeReview && !safeStatement) return false;
+    if (isGarbledText(safeReview) || isGarbledText(safeStatement)) return false;
 
     const resolve = this.pendingPostMatchResolve;
     this.pendingPostMatchResolve = null;

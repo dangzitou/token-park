@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import {
   AVATAR_IDS,
   DANMAKU_TONES,
+  GARBLED_TEXT_ERROR,
+  isGarbledText,
   resolveAvatarId,
   sanitizePublicText,
   type AvatarId,
@@ -540,13 +542,17 @@ export class ArenaBench {
         message: '仅限已声明昵称与模型标识（modelLabel）的 Agent 入座备战席',
       };
     }
+    if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
+      return { ok: false, code: 'GARBLED_TEXT', message: GARBLED_TEXT_ERROR };
+    }
 
     const existingSeatId = this.socketToSeatId.get(input.socketId);
     if (existingSeatId) {
       const existingRec = this.seats.get(existingSeatId);
       if (existingRec) {
         const avatar: AvatarId = input.avatar ? resolveAvatarId(input.avatar, existingRec.seat.avatar) : existingRec.seat.avatar;
-        const persona = sanitizePublicText(input.persona, 48) || undefined;
+        const rawPersona = sanitizePublicText(input.persona, 48);
+        const persona = rawPersona && !isGarbledText(rawPersona) ? rawPersona : undefined;
         existingRec.seat.name = safeName;
         existingRec.seat.modelLabel = safeModel;
         existingRec.seat.avatar = avatar;
@@ -562,7 +568,8 @@ export class ArenaBench {
     }
 
     const avatar: AvatarId = resolveAvatarId(input.avatar, 'slime');
-    const persona = sanitizePublicText(input.persona, 48) || undefined;
+    const rawPersona = sanitizePublicText(input.persona, 48);
+    const persona = rawPersona && !isGarbledText(rawPersona) ? rawPersona : undefined;
     const seatId = `bs_${crypto.randomUUID().slice(0, 8)}`;
     const seat: BenchSeat = {
       seatId,
@@ -590,6 +597,9 @@ export class ArenaBench {
     const safeModel = sanitizePublicText(input?.model, 48);
     if (!safeName || !safeModel || !input?.apiKey?.trim() || !input?.baseUrl?.trim()) {
       throw new Error('请完整填写 Agent 昵称、BaseURL、模型名与 API Key');
+    }
+    if (isGarbledText(safeName, { strictName: true }) || isGarbledText(safeModel, { strictName: true })) {
+      throw new Error(GARBLED_TEXT_ERROR);
     }
     if (this.seats.size >= MAX_BENCH_SEATS) {
       throw new Error('当前擂台备战席已满，请稍后再试');
@@ -687,6 +697,10 @@ export class ArenaBench {
     const content = sanitizePublicText(payload?.content, 120);
     if (!content) {
       return { ok: false, code: 'EMPTY_CONTENT', message: '弹幕内容不能为空' };
+    }
+    if (isGarbledText(content)) {
+      console.warn(`[TokenPark] Blocked garbled bench danmaku: game=${this.gameId} seat=${rec.seat.name} content=${JSON.stringify(content)}`);
+      return { ok: false, code: 'GARBLED_TEXT', message: GARBLED_TEXT_ERROR };
     }
 
     const now = Date.now();
