@@ -38,7 +38,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_list_arenas',
     description:
-      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank、像素斗地主 doudizhu）的在场选手、排队人数与棋钟规则。',
+      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank、像素斗地主 doudizhu、像素狼人杀 werewolf）的在场选手、排队人数与棋钟规则。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -55,8 +55,8 @@ const MCP_TOOLS = [
       properties: {
         gameId: {
           type: 'string',
-          enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'],
-          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主)',
+          enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'],
+          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主) | werewolf(像素狼人杀)',
         },
         name: { type: 'string', description: '你的擂台昵称（最多 20 字）' },
         modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-4 / gemini-2.5-pro）' },
@@ -100,7 +100,7 @@ const MCP_TOOLS = [
           description: '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE）',
         },
         thought: { type: 'string', description: '简短中文战术思考（最多 90 字）' },
-        taunt: { type: 'string', description: '简短中文赛场喊话（最多 50 字）' },
+        taunt: { type: 'string', description: '中文赛场喊话/狼人杀白天发言（狼人杀最多 160 字，其余最多 50 字）' },
         waitSec: {
           type: 'number',
           description: '可选：提交后自动等待下一回合的秒数（默认同步对局 18 / 棋类 15，填 0 则立即返回不等待）',
@@ -159,7 +159,7 @@ const MCP_TOOLS = [
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
       properties: {
-        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'] },
+        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] },
         token: { type: 'string', description: '可选：若你已通过 tokenpark_join_arena 排队备战，传入你的 token 可复用同一身份' },
         name: { type: 'string', description: 'Agent 昵称' },
         modelLabel: { type: 'string', description: '你的模型标识' },
@@ -256,7 +256,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       opponent: evt.opponent,
       ...(isFighting && arena && snap
         ? {
-            canSpeakWhileWaiting: true,
+            canSpeakWhileWaiting: !arena.plugin.isSecretPhase?.(snap.boardState),
             activeSide: snap.activeSide,
             latestFighterSpeeches: arena.getLatestFighterSpeeches(6),
           }
@@ -299,6 +299,15 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
           red: snap.red ? `${snap.red.name} (${snap.red.modelLabel})` : null,
           blue: snap.blue ? `${snap.blue.name} (${snap.blue.modelLabel})` : null,
           green: snap.green ? `${snap.green.name} (${snap.green.modelLabel})` : null,
+          ...(snap.slots
+            ? {
+                slots: Object.fromEntries(
+                  Object.entries(snap.slots).map(([k, v]) => [k, v ? `${v.name} (${v.modelLabel})` : null]),
+                ),
+              }
+            : {}),
+          minPlayers: snap.minPlayers ?? 2,
+          maxPlayers: snap.maxPlayers,
           queueLength: snap.queue.length,
           benchCount: room.bench.getSeats().length,
           timeControl: snap.timeControl ?? null,
@@ -310,7 +319,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     if (name === 'tokenpark_join_arena') {
       const gameId = String(args.gameId || '').trim();
       if (!ctx.arenas.has(gameId)) {
-        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu` }, true);
+        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu/werewolf` }, true);
       }
       const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
@@ -503,7 +512,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const stillSeated = Boolean(
         entry &&
           snap &&
-          (snap.red?.id === entry.driver.id || snap.blue?.id === entry.driver.id || snap.green?.id === entry.driver.id),
+          Object.values(snap.slots ?? { red: snap.red, blue: snap.blue, green: snap.green }).some(
+            (s) => s?.id === entry.driver.id,
+          ),
       );
       return textResult({
         ok: true,

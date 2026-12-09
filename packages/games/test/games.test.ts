@@ -5,9 +5,13 @@ import {
   kofPlugin,
   tankPlugin,
   doudizhuPlugin,
+  werewolfPlugin,
+  WEREWOLF_SIDES,
+  SEAT_NUM,
   evaluateDdzCombo,
   comboBeats,
   type DoudizhuState,
+  type WerewolfState,
   type XiangqiState,
 } from '../src/index.js';
 
@@ -502,6 +506,134 @@ describe('Dou Dizhu Plugin (3-Player 1v2)', () => {
     } else {
       expect(finalRes!.winnerSides).toHaveLength(2);
       expect(finalRes!.winnerSides).not.toContain(state.landlord);
+    }
+  });
+});
+
+describe('Werewolf Plugin (6-Player Classic Social Deduction)', () => {
+  it('deals 2 wolves, 1 seer, 1 witch, 2 villagers and strictly sanitizes hidden roles & night intel per player', () => {
+    const state = werewolfPlugin.initState(WEREWOLF_SIDES);
+    expect(state.activeSides).toEqual(WEREWOLF_SIDES);
+    expect(state.phase).toBe('night_wolf');
+
+    const counts: Record<string, number> = {};
+    for (const s of WEREWOLF_SIDES) {
+      counts[state.roles[s]] = (counts[state.roles[s]] ?? 0) + 1;
+      expect(state.alive[s]).toBe(true);
+    }
+    expect(counts).toEqual({ werewolf: 2, seer: 1, witch: 1, villager: 2 });
+
+    const wolves = WEREWOLF_SIDES.filter((s) => state.roles[s] === 'werewolf');
+    const seer = WEREWOLF_SIDES.find((s) => state.roles[s] === 'seer')!;
+    const witch = WEREWOLF_SIDES.find((s) => state.roles[s] === 'witch')!;
+    const villager = WEREWOLF_SIDES.find((s) => state.roles[s] === 'villager')!;
+
+    // Villager sees only own role, zero night secrets
+    const vView = werewolfPlugin.sanitizeStateForPlayer!(state, villager) as WerewolfState;
+    expect(vView.roles[villager]).toBe('villager');
+    for (const other of WEREWOLF_SIDES.filter((s) => s !== villager)) {
+      expect(vView.roles[other]).toBe('unknown');
+    }
+    expect(vView.witchAntidote).toBeNull();
+    expect(vView.witchPoison).toBeNull();
+    expect(vView.seerChecks).toEqual([]);
+    expect(vView.wolfChat).toEqual([]);
+
+    // Wolf sees own role + teammate wolf, but NOT seer/witch/villager roles
+    const wView = werewolfPlugin.sanitizeStateForPlayer!(state, wolves[0]) as WerewolfState;
+    expect(wView.roles[wolves[0]]).toBe('werewolf');
+    expect(wView.roles[wolves[1]]).toBe('werewolf');
+    expect(wView.roles[seer]).toBe('unknown');
+    expect(wView.roles[witch]).toBe('unknown');
+
+    // Night silence enforcement
+    expect(werewolfPlugin.isSecretPhase!(state)).toBe(true);
+    expect(werewolfPlugin.canPlayerSpeakPublicly!(state, villager).ok).toBe(false);
+  });
+
+  it('parses flexible Chinese and canonical actions cleanly', () => {
+    expect(werewolfPlugin.parseAction('KILL:3', ['KILL:2', 'KILL:3'])).toBe('KILL:3');
+    expect(werewolfPlugin.parseAction('刀3号', ['KILL:2', 'KILL:3'])).toBe('KILL:3');
+    expect(werewolfPlugin.parseAction('查验2号', ['CHECK:2', 'CHECK:4'])).toBe('CHECK:2');
+    expect(werewolfPlugin.parseAction('解药救人', ['PASS', 'SAVE', 'POISON:5'])).toBe('SAVE');
+    expect(werewolfPlugin.parseAction('毒5号', ['PASS', 'SAVE', 'POISON:5'])).toBe('POISON:5');
+    expect(werewolfPlugin.parseAction('不用药', ['PASS', 'SAVE'])).toBe('PASS');
+    expect(werewolfPlugin.parseAction('SPEAK: 我是预言家', ['SPEAK'])).toBe('SPEAK');
+    expect(werewolfPlugin.parseAction('投4号', ['VOTE:2', 'VOTE:4', 'ABSTAIN'])).toBe('VOTE:4');
+    expect(werewolfPlugin.parseAction('弃票', ['VOTE:2', 'VOTE:4', 'ABSTAIN'])).toBe('ABSTAIN');
+  });
+
+  it('handles Night-1 witch save (peaceful night), seer check, day speech, voting, and wolf/good victory conditions', () => {
+    let state = werewolfPlugin.initState(WEREWOLF_SIDES);
+    const wolves = WEREWOLF_SIDES.filter((s) => state.roles[s] === 'werewolf');
+    const seer = WEREWOLF_SIDES.find((s) => state.roles[s] === 'seer')!;
+    const witch = WEREWOLF_SIDES.find((s) => state.roles[s] === 'witch')!;
+    const villagers = WEREWOLF_SIDES.filter((s) => state.roles[s] === 'villager');
+
+    // Wolf 1 & Wolf 2 target Witch (testing Night-1 self-save rule!)
+    const targetNum = SEAT_NUM[witch];
+    state = werewolfPlugin.step(state, { [wolves[0]]: `KILL:${targetNum}` }, { [wolves[0]]: { taunt: '首夜刀女巫' } }).nextState;
+    expect(state.phase).toBe('night_wolf');
+    expect(state.activeSide).toBe(wolves[1]);
+
+    state = werewolfPlugin.step(state, { [wolves[1]]: `KILL:${targetNum}` }, { [wolves[1]]: { taunt: '确认落刀' } }).nextState;
+    expect(state.phase).toBe('night_seer');
+    expect(state.activeSide).toBe(seer);
+
+    // Seer checks Wolf 1 -> gets 'wolf'
+    state = werewolfPlugin.step(state, { [seer]: `CHECK:${SEAT_NUM[wolves[0]]}` }).nextState;
+    expect(state.seerChecks).toHaveLength(1);
+    expect(state.seerChecks[0].result).toBe('wolf');
+    expect(state.phase).toBe('night_witch');
+    expect(state.activeSide).toBe(witch);
+
+    // Night 1 self-save is allowed!
+    const witchLegal = werewolfPlugin.getLegalActions(state, witch);
+    expect(witchLegal).toContain('SAVE');
+    const dawnRes = werewolfPlugin.step(state, { [witch]: 'SAVE' });
+    state = dawnRes.nextState;
+    expect(state.phase).toBe('day_speech');
+    expect(state.nightDeaths).toEqual([]);
+    expect(state.alive[witch]).toBe(true);
+    expect(state.witchAntidote).toBe(false);
+    expect(state.witchPoison).toBe(true);
+    expect(werewolfPlugin.isSecretPhase!(state)).toBe(false);
+    expect(werewolfPlugin.canPlayerSpeakPublicly!(state, villagers[0]).ok).toBe(true);
+  });
+
+  it('plays full 6-bot Werewolf matches cleanly to completion with valid team winnerSides', () => {
+    let state = werewolfPlugin.initState(WEREWOLF_SIDES);
+    let finalRes: ReturnType<typeof werewolfPlugin.step> | null = null;
+    for (let i = 0; i < werewolfPlugin.maxTurns; i++) {
+      const side = werewolfPlugin.getActiveSide(state);
+      expect(side).not.toBe('both');
+      expect(side).not.toBe('all');
+      const s = side as (typeof WEREWOLF_SIDES)[number];
+      const legal = werewolfPlugin.getLegalActions(state, s);
+      const decision = werewolfPlugin.chooseDemoAction(state, s);
+      expect(legal).toContain(decision.action);
+      const res = werewolfPlugin.step(state, { [s]: decision.action }, {
+        [s]: { thought: decision.thought, taunt: decision.taunt, playerName: `Bot${SEAT_NUM[s]}` },
+      });
+      state = res.nextState;
+      if (res.winner) {
+        finalRes = res;
+        break;
+      }
+    }
+    expect(finalRes?.winner).not.toBeNull();
+    expect(state.phase).toBe('finished');
+    if (state.winnerCamp === 'good') {
+      expect(finalRes!.winnerSides).toHaveLength(4);
+      for (const w of finalRes!.winnerSides!) {
+        expect(state.roles[w]).not.toBe('werewolf');
+      }
+    } else {
+      expect(state.winnerCamp).toBe('wolf');
+      expect(finalRes!.winnerSides).toHaveLength(2);
+      for (const w of finalRes!.winnerSides!) {
+        expect(state.roles[w]).toBe('werewolf');
+      }
     }
   });
 });

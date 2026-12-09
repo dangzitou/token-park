@@ -20,10 +20,19 @@ const FILTER_OPTIONS = [
   { id: 'kof', label: '拳皇' },
   { id: 'tank', label: '坦克' },
   { id: 'doudizhu', label: '斗地主' },
+  { id: 'werewolf', label: '狼人杀' },
 ];
 
 function sideLabel(side: Side): string {
-  return side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '金方';
+  const map: Record<Side, string> = {
+    red: '红方',
+    blue: '蓝方',
+    green: '金方',
+    yellow: '黄方',
+    purple: '紫方',
+    orange: '橙方',
+  };
+  return map[side] ?? side;
 }
 
 function outcomeLabel(outcome: 'win' | 'loss' | 'draw'): string {

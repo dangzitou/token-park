@@ -231,6 +231,35 @@ class RetroSfxEngine {
     this.playTone(220, 34, 0.36, 'sawtooth', 0.26, 0.14);
     this.playTone(880, 1320, 0.14, 'square', 0.13, 0.2);
   }
+
+  // === Pixel Werewolf SFX ===
+  werewolfNight(): void {
+    this.playTone(220, 165, 0.26, 'triangle', 0.14, 0);
+    this.playTone(330, 294, 0.32, 'sine', 0.11, 0.16);
+    this.playTone(294, 440, 0.28, 'triangle', 0.09, 0.36);
+  }
+
+  werewolfDawn(): void {
+    this.playTone(523, 523, 0.08, 'square', 0.1, 0);
+    this.playTone(659, 659, 0.08, 'square', 0.11, 0.09);
+    this.playTone(784, 1046, 0.18, 'triangle', 0.13, 0.18);
+  }
+
+  werewolfDeath(): void {
+    this.playNoise(0.18, 600, 0.2, 0);
+    this.playTone(196, 98, 0.32, 'sawtooth', 0.16, 0.02);
+    this.playTone(147, 73, 0.36, 'triangle', 0.15, 0.16);
+  }
+
+  werewolfSpeech(): void {
+    this.playTone(460, 560, 0.045, 'square', 0.075, 0);
+    this.playTone(620, 540, 0.04, 'triangle', 0.065, 0.045);
+  }
+
+  werewolfVote(): void {
+    this.playNoise(0.05, 1800, 0.14, 0);
+    this.playTone(320, 180, 0.07, 'square', 0.11, 0);
+  }
 }
 
 export const sfx = new RetroSfxEngine();

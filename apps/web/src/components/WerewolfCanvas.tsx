@@ -1,0 +1,752 @@
+import React, { useEffect, useRef } from 'react';
+import type { GameEvent, PlayerSlot, Side } from '@token-park/shared';
+import { sfx } from '../utils/sfx';
+
+type WerewolfRole = 'werewolf' | 'seer' | 'witch' | 'villager' | 'unknown';
+type WerewolfPhase =
+  | 'night_wolf'
+  | 'night_seer'
+  | 'night_witch'
+  | 'last_words'
+  | 'day_speech'
+  | 'day_vote'
+  | 'finished';
+
+interface DeathRecord {
+  day: number;
+  cause: 'wolf' | 'poison' | 'vote';
+}
+
+interface SeerCheckRecord {
+  day: number;
+  target: Side;
+  targetNum: number;
+  result: 'good' | 'wolf';
+}
+
+interface WolfChatEntry {
+  day: number;
+  senderSide: Side;
+  senderNum: number;
+  senderName: string;
+  targetNum: number;
+  text: string;
+}
+
+interface PublicLogEntry {
+  id: number;
+  day: number;
+  phase: WerewolfPhase;
+  kind: 'system' | 'speech' | 'last_words' | 'vote';
+  speakerSide?: Side;
+  speakerNum?: number;
+  speakerName?: string;
+  text: string;
+}
+
+interface WerewolfState {
+  activeSides: Side[];
+  day: number;
+  turn: number;
+  phase: WerewolfPhase;
+  activeSide: Side;
+  roles: Record<Side, WerewolfRole>;
+  alive: Record<Side, boolean>;
+  deathInfo: Partial<Record<Side, DeathRecord>>;
+  seatNames?: Partial<Record<Side, string>>;
+  wolfChat?: WolfChatEntry[];
+  pendingWolfTarget?: Side | null;
+  witchAntidote?: boolean | null;
+  witchPoison?: boolean | null;
+  seerChecks?: SeerCheckRecord[];
+  nightDeaths?: Side[];
+  dayVotes?: Partial<Record<Side, Side | 'ABSTAIN'>>;
+  publicLog?: PublicLogEntry[];
+  lastHeadline?: string;
+  winnerCamp?: 'good' | 'wolf' | null;
+  winnerSides?: Side[];
+}
+
+interface Props {
+  state: WerewolfState;
+  slots?: Partial<Record<Side, PlayerSlot | null>>;
+  events?: GameEvent[];
+  mini?: boolean;
+}
+
+const SIDES: Side[] = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
+
+const SEAT_COLORS: Record<Side, { main: string; soft: string; border: string }> = {
+  red: { main: '#c9473d', soft: '#fbe7e4', border: '#9c322a' },
+  blue: { main: '#3875b5', soft: '#e4eef9', border: '#255284' },
+  green: { main: '#4d8c4a', soft: '#e5f3e3', border: '#326130' },
+  yellow: { main: '#c9971c', soft: '#faf2da', border: '#8f6912' },
+  purple: { main: '#7b4fa8', soft: '#efe7f8', border: '#543375' },
+  orange: { main: '#d46c2b', soft: '#fbece1', border: '#964717' },
+};
+
+const ROLE_META: Record<WerewolfRole, { label: string; bg: string; fg: string }> = {
+  werewolf: { label: '狼人', bg: '#a62626', fg: '#fff4f2' },
+  seer: { label: '预言家', bg: '#3e4ea8', fg: '#eef1ff' },
+  witch: { label: '女巫', bg: '#2c7d6e', fg: '#e8fff9' },
+  villager: { label: '村民', bg: '#8a6c40', fg: '#fff8e8' },
+  unknown: { label: '未知', bg: '#4e5952', fg: '#e4ebe5' },
+};
+
+const PHASE_LABEL: Record<WerewolfPhase, string> = {
+  night_wolf: '狼人密谋',
+  night_seer: '预言家查验',
+  night_witch: '女巫用药',
+  last_words: '遗言阶段',
+  day_speech: '白天发言',
+  day_vote: '公投放逐',
+  finished: '对局终结',
+};
+
+function isNightPhase(phase: WerewolfPhase): boolean {
+  return phase === 'night_wolf' || phase === 'night_seer' || phase === 'night_witch';
+}
+
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const ch of text) {
+    const test = line + ch;
+    if (ctx.measureText(test).width > maxWidth && line.length > 0) {
+      lines.push(line);
+      line = ch;
+      if (lines.length >= maxLines) break;
+    } else {
+      line = test;
+    }
+  }
+  if (line && lines.length < maxLines) {
+    lines.push(line);
+  } else if (lines.length === maxLines && text.length > lines.join('').length) {
+    lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, -1)}…`;
+  }
+  return lines;
+}
+
+function drawRoleSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  role: WerewolfRole,
+  alive: boolean,
+  sideColor: string,
+): void {
+  // 24x24 pixel character bust rendered at 2x block clarity
+  ctx.save();
+  ctx.translate(x, y);
+
+  if (!alive) {
+    // Pixel Tombstone
+    ctx.fillStyle = '#5c6662';
+    ctx.fillRect(6, 4, 16, 20);
+    ctx.fillRect(8, 2, 12, 2);
+    ctx.fillStyle = '#7e8a85';
+    ctx.fillRect(8, 6, 12, 16);
+    ctx.fillStyle = '#2d3632';
+    ctx.fillRect(13, 8, 2, 10);
+    ctx.fillRect(10, 11, 8, 2);
+    ctx.fillStyle = '#3f4a45';
+    ctx.fillRect(4, 22, 20, 4);
+    ctx.restore();
+    return;
+  }
+
+  // Cloak / shoulders tinted by seat color
+  ctx.fillStyle = '#202924';
+  ctx.fillRect(4, 18, 20, 8);
+  ctx.fillStyle = sideColor;
+  ctx.fillRect(6, 19, 16, 7);
+
+  if (role === 'werewolf') {
+    // Wolf ears & snarling snout
+    ctx.fillStyle = '#4e5669';
+    ctx.fillRect(5, 2, 4, 6);
+    ctx.fillRect(19, 2, 4, 6);
+    ctx.fillStyle = '#68738a';
+    ctx.fillRect(6, 6, 16, 12);
+    ctx.fillStyle = '#9ea8be';
+    ctx.fillRect(9, 13, 10, 5);
+    // Glowing crimson eyes
+    ctx.fillStyle = '#ff4238';
+    ctx.fillRect(8, 9, 4, 2);
+    ctx.fillRect(16, 9, 4, 2);
+    // Fangs
+    ctx.fillStyle = '#fffdf4';
+    ctx.fillRect(10, 16, 2, 2);
+    ctx.fillRect(16, 16, 2, 2);
+  } else if (role === 'seer') {
+    // Mystic hood + glowing crystal orb
+    ctx.fillStyle = '#35428f';
+    ctx.fillRect(6, 2, 16, 14);
+    ctx.fillStyle = '#5368c9';
+    ctx.fillRect(8, 4, 12, 4);
+    ctx.fillStyle = '#f5d7b0';
+    ctx.fillRect(9, 8, 10, 8);
+    ctx.fillStyle = '#202924';
+    ctx.fillRect(10, 11, 2, 2);
+    ctx.fillRect(16, 11, 2, 2);
+    // Glowing crystal star on brow
+    ctx.fillStyle = '#7ce8ff';
+    ctx.fillRect(13, 5, 2, 3);
+  } else if (role === 'witch') {
+    // Pointed hat + emerald potion glow
+    ctx.fillStyle = '#254a42';
+    ctx.fillRect(11, 0, 6, 4);
+    ctx.fillRect(8, 4, 12, 3);
+    ctx.fillRect(4, 7, 20, 2);
+    ctx.fillStyle = '#f5d7b0';
+    ctx.fillRect(9, 9, 10, 8);
+    ctx.fillStyle = '#202924';
+    ctx.fillRect(10, 12, 2, 2);
+    ctx.fillRect(16, 12, 2, 2);
+    // Tiny potion flask
+    ctx.fillStyle = '#4be3a8';
+    ctx.fillRect(20, 18, 4, 6);
+    ctx.fillStyle = '#fffdf4';
+    ctx.fillRect(21, 16, 2, 2);
+  } else {
+    // Villager straw hat / tunic
+    ctx.fillStyle = '#d4a74e';
+    ctx.fillRect(6, 3, 16, 4);
+    ctx.fillRect(4, 7, 20, 2);
+    ctx.fillStyle = '#b57f2c';
+    ctx.fillRect(8, 6, 12, 1);
+    ctx.fillStyle = '#f5d7b0';
+    ctx.fillRect(9, 9, 10, 8);
+    ctx.fillStyle = '#202924';
+    ctx.fillRect(10, 12, 2, 2);
+    ctx.fillRect(16, 12, 2, 2);
+  }
+
+  ctx.restore();
+}
+
+export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], mini = false }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef(state);
+  const slotsRef = useRef(slots);
+  const lastTurnRef = useRef(-1);
+
+  stateRef.current = state;
+  slotsRef.current = slots;
+
+  // Trigger 16-bit Web Audio SFX on turn events
+  useEffect(() => {
+    if (mini || !state) return;
+    if (state.turn === lastTurnRef.current) return;
+    lastTurnRef.current = state.turn;
+    if (events.some((e) => e.type === 'werewolf_death' || e.type === 'werewolf_exile')) {
+      sfx.werewolfDeath();
+    } else if (events.some((e) => e.type === 'werewolf_night')) {
+      sfx.werewolfNight();
+    } else if (events.some((e) => e.type === 'werewolf_dawn')) {
+      sfx.werewolfDawn();
+    } else if (events.some((e) => e.type === 'werewolf_vote')) {
+      sfx.werewolfVote();
+    } else if (events.some((e) => e.type === 'werewolf_speech')) {
+      sfx.werewolfSpeech();
+    }
+  }, [events, mini, state]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const render = (now: number) => {
+      const s = stateRef.current;
+      const curSlots = slotsRef.current;
+      const t = now / 1000;
+      ctx.imageSmoothingEnabled = false;
+
+      if (mini) {
+        const W = 240;
+        const H = 126;
+        const night = isNightPhase(s.phase);
+        ctx.fillStyle = night ? '#161c38' : '#78b5cf';
+        ctx.fillRect(0, 0, W, 44);
+        ctx.fillStyle = night ? '#21332b' : '#4a7d44';
+        ctx.fillRect(0, 44, W, H - 44);
+
+        // Moon or Sun
+        ctx.fillStyle = night ? '#f5ce54' : '#ffe47a';
+        ctx.fillRect(202, 10, 14, 14);
+        if (night) {
+          ctx.fillStyle = '#161c38';
+          ctx.fillRect(208, 10, 8, 9);
+        }
+
+        // Mini village ring + campfire
+        ctx.fillStyle = night ? '#36403c' : '#b5a889';
+        ctx.fillRect(70, 56, 100, 44);
+        ctx.fillStyle = night ? '#f27d2e' : '#7c532c';
+        ctx.fillRect(114, 72, 12, 12);
+        if (night) {
+          ctx.fillStyle = Math.sin(t * 9) > 0 ? '#ffe680' : '#ff9933';
+          ctx.fillRect(117, 68, 6, 8);
+        }
+
+        // 6 mini seats
+        const pts = [
+          [34, 54],
+          [34, 80],
+          [34, 106],
+          [206, 106],
+          [206, 80],
+          [206, 54],
+        ];
+        SIDES.forEach((side, idx) => {
+          const [px, py] = pts[idx];
+          const alive = s.alive?.[side] ?? true;
+          ctx.fillStyle = alive ? SEAT_COLORS[side].main : '#5c6662';
+          ctx.fillRect(px - 10, py - 8, 20, 16);
+          ctx.strokeStyle = s.activeSide === side ? '#ffe680' : '#243628';
+          ctx.lineWidth = s.activeSide === side ? 2 : 1;
+          ctx.strokeRect(px - 10, py - 8, 20, 16);
+          ctx.fillStyle = '#fffdf4';
+          ctx.font = 'bold 9px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${idx + 1}`, px, py + 3);
+        });
+
+        ctx.fillStyle = 'rgba(20, 26, 38, 0.82)';
+        ctx.fillRect(54, 12, 132, 20);
+        ctx.fillStyle = '#f5e9c8';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`第${s.day || 1}天 · ${PHASE_LABEL[s.phase] ?? '狼人杀'}`, 120, 26);
+
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+
+      // === Full 640x440 16-bit Pixel Village Council Stage ===
+      const W = 640;
+      const H = 440;
+      const night = isNightPhase(s.phase);
+
+      // 1. Sky & Village Ground Backdrop
+      ctx.fillStyle = night ? '#141933' : '#79b8d4';
+      ctx.fillRect(0, 0, W, 118);
+      ctx.fillStyle = night ? '#1c2445' : '#9ed4df';
+      ctx.fillRect(0, 76, W, 42);
+
+      // Stars or Clouds
+      if (night) {
+        const stars = [
+          [42, 48], [94, 62], [148, 44], [218, 56], [288, 42],
+          [356, 58], [412, 46], [486, 52], [542, 66], [608, 46],
+        ];
+        stars.forEach(([sx, sy], i) => {
+          const twinkle = Math.sin(t * 3 + i * 1.7) > -0.2;
+          ctx.fillStyle = twinkle ? '#fff2b2' : '#6e7da8';
+          ctx.fillRect(sx, sy, 3, 3);
+        });
+        // Glowing Crescent Moon
+        ctx.fillStyle = 'rgba(245, 206, 84, 0.18)';
+        ctx.fillRect(390, 44, 34, 34);
+        ctx.fillStyle = '#f5ce54';
+        ctx.fillRect(396, 50, 22, 22);
+        ctx.fillStyle = '#141933';
+        ctx.fillRect(406, 48, 14, 14);
+      } else {
+        const drift = Math.floor((t * 10) % 700);
+        const clouds = [[(60 + drift) % 680 - 40, 50], [(280 + drift) % 680 - 40, 64], [(490 + drift) % 680 - 40, 48]];
+        ctx.fillStyle = '#f8f4e6';
+        for (const [cx, cy] of clouds) {
+          ctx.fillRect(cx, cy, 36, 10);
+          ctx.fillRect(cx + 8, cy - 6, 20, 6);
+        }
+        // Pixel Sun
+        ctx.fillStyle = '#ffe47a';
+        ctx.fillRect(396, 48, 22, 22);
+        ctx.fillStyle = '#fff5b8';
+        ctx.fillRect(400, 52, 14, 14);
+      }
+
+      // Pine tree horizon silhouette
+      for (let tx = 0; tx < W; tx += 28) {
+        const th = 22 + ((tx * 13) % 16);
+        ctx.fillStyle = night ? '#152625' : '#2f5d38';
+        ctx.fillRect(tx + 8, 118 - th, 12, th);
+        ctx.fillRect(tx + 4, 118 - th + 8, 20, th - 8);
+      }
+
+      // Village meadow floor
+      ctx.fillStyle = night ? '#1f2e28' : '#4a7d44';
+      ctx.fillRect(0, 118, W, H - 118);
+      ctx.fillStyle = night ? '#263830' : '#588f50';
+      for (let gx = 16; gx < W; gx += 48) {
+        for (let gy = 132; gy < H; gy += 44) {
+          ctx.fillRect(gx, gy, 10, 4);
+        }
+      }
+
+      // 2. Top Phase & Status Banner (y: 0..38)
+      ctx.fillStyle = night ? '#101526' : '#243628';
+      ctx.fillRect(0, 0, W, 38);
+      ctx.fillStyle = night ? '#3c4a75' : '#527054';
+      ctx.fillRect(0, 36, W, 2);
+
+      // Phase badge
+      ctx.fillStyle = night ? '#483b7a' : '#c9971c';
+      ctx.fillRect(10, 7, 178, 24);
+      ctx.strokeStyle = '#f5e9c8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(10, 7, 178, 24);
+      ctx.fillStyle = '#fffdf4';
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`第 ${s.day || 1} 天 · ${PHASE_LABEL[s.phase] ?? s.phase}`, 99, 23);
+
+      // Alive counters
+      const aliveCount = SIDES.filter((side) => s.alive?.[side]).length;
+      const aliveWolves = SIDES.filter((side) => s.alive?.[side] && s.roles?.[side] === 'werewolf').length;
+      ctx.fillStyle = '#e7ebd8';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`存活 ${aliveCount}/6`, 202, 23);
+      if (s.roles && Object.values(s.roles).some((r) => r === 'werewolf')) {
+        ctx.fillStyle = '#f28b82';
+        ctx.fillText(`狼人 ${aliveWolves}/2`, 276, 23);
+      }
+
+      // God-View Witch Potions & Turn pill on right
+      const potionX = 368;
+      if (s.witchAntidote !== undefined && s.witchAntidote !== null) {
+        ctx.fillStyle = s.witchAntidote ? '#2c7d6e' : '#3a4240';
+        ctx.fillRect(potionX, 9, 54, 20);
+        ctx.fillStyle = s.witchAntidote ? '#c8fff1' : '#85918d';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.witchAntidote ? '解药:1' : '解药:0', potionX + 27, 22);
+      }
+      if (s.witchPoison !== undefined && s.witchPoison !== null) {
+        ctx.fillStyle = s.witchPoison ? '#7b388c' : '#3a4240';
+        ctx.fillRect(potionX + 60, 9, 54, 20);
+        ctx.fillStyle = s.witchPoison ? '#f5d4ff' : '#85918d';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.witchPoison ? '毒药:1' : '毒药:0', potionX + 87, 22);
+      }
+
+      ctx.fillStyle = '#f5ce54';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(`上帝视角 · R${s.turn ?? 0}`, W - 12, 23);
+
+      // 3. Central Village Campfire / Council Stage (x: 180, y: 48, w: 280, h: 158)
+      const cx = 180;
+      const cy = 48;
+      const cw = 280;
+      const ch = 158;
+      ctx.fillStyle = night ? 'rgba(20, 27, 46, 0.86)' : 'rgba(244, 237, 215, 0.9)';
+      ctx.fillRect(cx, cy, cw, ch);
+      ctx.strokeStyle = night ? '#51608a' : '#243628';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cx, cy, cw, ch);
+
+      // Center visual: Campfire at night / Council Table at day / Victory crest at finished
+      const midX = cx + cw / 2;
+      if (s.phase === 'finished') {
+        const isGoodWin = s.winnerCamp === 'good';
+        ctx.fillStyle = isGoodWin ? '#2d6e4e' : '#8c2323';
+        ctx.fillRect(cx + 14, cy + 16, cw - 28, 52);
+        ctx.strokeStyle = '#f5ce54';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(cx + 14, cy + 16, cw - 28, 52);
+        ctx.fillStyle = '#fff6d1';
+        ctx.font = 'bold 18px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(isGoodWin ? '好人阵营获胜!' : '狼人阵营获胜!', midX, cy + 48);
+      } else if (night) {
+        // Stone ring + Animated Pixel Campfire
+        ctx.fillStyle = '#474f5c';
+        ctx.fillRect(midX - 30, cy + 68, 60, 14);
+        ctx.fillStyle = '#6b4226';
+        ctx.fillRect(midX - 18, cy + 64, 36, 8);
+        const flick = Math.floor((Math.sin(t * 11) + 1) * 3);
+        ctx.fillStyle = '#e85d24';
+        ctx.fillRect(midX - 14, cy + 44 - flick, 28, 22 + flick);
+        ctx.fillStyle = '#f5a623';
+        ctx.fillRect(midX - 9, cy + 48 - flick, 18, 16 + flick);
+        ctx.fillStyle = '#fff199';
+        ctx.fillRect(midX - 4, cy + 54, 8, 10);
+        // Rising embers
+        for (let e = 0; e < 4; e++) {
+          const ey = cy + 42 - (((t * 28 + e * 14) % 34));
+          const ex = midX - 10 + e * 7 + Math.sin(t * 4 + e) * 3;
+          ctx.fillStyle = e % 2 === 0 ? '#ffe680' : '#ff7b3b';
+          ctx.fillRect(Math.round(ex), Math.round(ey), 3, 3);
+        }
+      } else {
+        // Daytime Village Stone Dais & Vote/Speech Status
+        ctx.fillStyle = '#c8ba98';
+        ctx.fillRect(midX - 46, cy + 36, 92, 42);
+        ctx.strokeStyle = '#5e4b34';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(midX - 46, cy + 36, 92, 42);
+        ctx.fillStyle = '#243628';
+        ctx.font = 'bold 12px monospace';
+        ctx.textAlign = 'center';
+        const actNum = SIDES.indexOf(s.activeSide) + 1;
+        const centerTitle =
+          s.phase === 'day_vote'
+            ? '村落公投中'
+            : s.phase === 'last_words'
+              ? `${actNum}号 遗言`
+              : `${actNum}号 发言中`;
+        ctx.fillText(centerTitle, midX, cy + 61);
+      }
+
+      // Headline & Seer Check Pills inside Center Panel
+      const headline = s.lastHeadline || '等待 6 名 AI 玩家落座开局…';
+      ctx.fillStyle = night ? '#e4eaf8' : '#243628';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'center';
+      const headLines = wrapText(ctx, headline, cw - 20, 2);
+      headLines.forEach((line, idx) => {
+        ctx.fillText(line, midX, cy + 104 + idx * 15);
+      });
+
+      // Seer check badges (God-View)
+      if (s.seerChecks && s.seerChecks.length > 0) {
+        const recentChecks = s.seerChecks.slice(-3);
+        const pillW = 82;
+        const startX = midX - (recentChecks.length * (pillW + 6) - 6) / 2;
+        recentChecks.forEach((chk, i) => {
+          const px = startX + i * (pillW + 6);
+          const py = cy + 132;
+          ctx.fillStyle = chk.result === 'wolf' ? '#8c2323' : '#2c6b4f';
+          ctx.fillRect(px, py, pillW, 18);
+          ctx.fillStyle = '#fffdf4';
+          ctx.font = 'bold 9.5px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            `验${chk.targetNum}号:${chk.result === 'wolf' ? '查杀' : '金水'}`,
+            px + pillW / 2,
+            py + 12,
+          );
+        });
+      }
+
+      // 4. Lower Center: 16-bit GBA RPG Speech & Village Chronicle Box (x: 180, y: 214, w: 280, h: 214)
+      const bx = 180;
+      const by = 214;
+      const bw = 280;
+      const bh = 214;
+      ctx.fillStyle = '#f6eed9';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = '#243628';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.strokeStyle = '#c8945c';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx + 3, by + 3, bw - 6, bh - 6);
+
+      // Chronicle title strip
+      ctx.fillStyle = '#243628';
+      ctx.fillRect(bx + 5, by + 5, bw - 10, 20);
+      ctx.fillStyle = '#f5ce54';
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'left';
+      const boxTitle =
+        night && s.wolfChat && s.wolfChat.length > 0
+          ? '暗夜密报 & 村落日志'
+          : '村落发言与投票记录';
+      ctx.fillText(boxTitle, bx + 12, by + 19);
+
+      // Render latest 4 public log entries (plus latest wolf whisper in crimson during night!)
+      let cursorY = by + 40;
+      const maxCursorY = by + bh - 10;
+
+      if (night && s.wolfChat && s.wolfChat.length > 0) {
+        const lastWolf = s.wolfChat[s.wolfChat.length - 1];
+        ctx.fillStyle = '#fde6e4';
+        ctx.fillRect(bx + 9, cursorY - 11, bw - 18, 34);
+        ctx.strokeStyle = '#a62626';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 9, cursorY - 11, bw - 18, 34);
+        ctx.fillStyle = '#8c1d18';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'left';
+        const wolfLines = wrapText(
+          ctx,
+          `[狼队密聊] ${lastWolf.senderNum}号(刀${lastWolf.targetNum}号): ${lastWolf.text}`,
+          bw - 28,
+          2,
+        );
+        wolfLines.forEach((wl, i) => {
+          ctx.fillText(wl, bx + 14, cursorY + i * 13);
+        });
+        cursorY += 38;
+      }
+
+      const logs = (s.publicLog ?? []).slice(-6).reverse();
+      for (const entry of logs) {
+        if (cursorY > maxCursorY - 10) break;
+        const prefix =
+          entry.kind === 'system'
+            ? '[系统] '
+            : `${entry.speakerNum ?? '?'}号${entry.kind === 'last_words' ? '[遗言]' : entry.kind === 'vote' ? '[票]' : ''}: `;
+        ctx.font = entry.kind === 'speech' || entry.kind === 'last_words' ? 'bold 10.5px monospace' : '10px monospace';
+        const lines = wrapText(ctx, `${prefix}${entry.text}`, bw - 22, 3);
+        const blockH = lines.length * 13 + 5;
+        if (cursorY + blockH > maxCursorY + 4) break;
+
+        if (entry.kind === 'speech' || entry.kind === 'last_words') {
+          ctx.fillStyle = entry.kind === 'last_words' ? '#f8e6e0' : '#fffdf4';
+          ctx.fillRect(bx + 9, cursorY - 10, bw - 18, blockH);
+          ctx.fillStyle = entry.speakerSide ? SEAT_COLORS[entry.speakerSide].main : '#243628';
+          ctx.fillRect(bx + 9, cursorY - 10, 3, blockH);
+        }
+
+        ctx.fillStyle = entry.kind === 'system' ? '#586b5c' : '#243628';
+        ctx.textAlign = 'left';
+        lines.forEach((ln, idx) => {
+          ctx.fillText(ln, bx + 16, cursorY + idx * 13);
+        });
+        cursorY += blockH + 4;
+      }
+
+      // 5. Render the 6 Pixel Player Seat Cards (Left: 1,2,3 | Right: 6,5,4)
+      const seatCoords: Record<Side, { x: number; y: number }> = {
+        red: { x: 12, y: 48 },
+        blue: { x: 12, y: 176 },
+        green: { x: 12, y: 304 },
+        yellow: { x: 470, y: 304 },
+        purple: { x: 470, y: 176 },
+        orange: { x: 470, y: 48 },
+      };
+
+      const cardW = 158;
+      const cardH = 118;
+
+      SIDES.forEach((side, idx) => {
+        const seatNum = idx + 1;
+        const { x, y } = seatCoords[side];
+        const alive = s.alive?.[side] ?? true;
+        const role: WerewolfRole = s.roles?.[side] ?? 'unknown';
+        const isActive = s.phase !== 'finished' && s.activeSide === side;
+        const slot = curSlots?.[side];
+        const displayName = slot?.name ?? s.seatNames?.[side] ?? `${seatNum}号空位`;
+        const col = SEAT_COLORS[side];
+        const rMeta = ROLE_META[role] ?? ROLE_META.unknown;
+
+        // Active glowing pulse border
+        if (isActive) {
+          const pulse = 0.55 + 0.45 * Math.sin(t * 6);
+          ctx.fillStyle = `rgba(245, 206, 84, ${pulse.toFixed(2)})`;
+          ctx.fillRect(x - 3, y - 3, cardW + 6, cardH + 6);
+        }
+
+        // Card background
+        ctx.fillStyle = !alive ? '#c9ccc7' : col.soft;
+        ctx.fillRect(x, y, cardW, cardH);
+        ctx.strokeStyle = isActive ? '#e39b14' : !alive ? '#6c7570' : '#243628';
+        ctx.lineWidth = isActive ? 2.5 : 1.8;
+        ctx.strokeRect(x, y, cardW, cardH);
+
+        // Top seat header bar
+        ctx.fillStyle = !alive ? '#626b67' : col.main;
+        ctx.fillRect(x + 1, y + 1, cardW - 2, 22);
+        ctx.fillStyle = '#fffdf4';
+        ctx.font = 'bold 11px monospace';
+        ctx.textAlign = 'left';
+        const shortName = displayName.length > 9 ? `${displayName.slice(0, 8)}…` : displayName;
+        ctx.fillText(`${seatNum}号 ${shortName}`, x + 7, y + 16);
+
+        // Role badge pill (top right inside card body)
+        ctx.fillStyle = rMeta.bg;
+        ctx.fillRect(x + cardW - 50, y + 29, 44, 18);
+        ctx.fillStyle = rMeta.fg;
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(rMeta.label, x + cardW - 28, y + 42);
+
+        // Pixel character sprite
+        drawRoleSprite(ctx, x + 10, y + 32, role, alive, col.main);
+
+        // Status / Vote / Night target indicators
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 10px monospace';
+        if (!alive) {
+          const death = s.deathInfo?.[side];
+          const causeStr =
+            death?.cause === 'vote' ? '公投出局' : death?.cause === 'poison' ? '被毒出局' : '昨夜倒牌';
+          ctx.fillStyle = '#8c2323';
+          ctx.fillText(`D${death?.day ?? '?'} ${causeStr}`, x + 46, y + 66);
+        } else if (isActive) {
+          ctx.fillStyle = '#a3640a';
+          const actLabel =
+            s.phase === 'day_speech'
+              ? '正在发言…'
+              : s.phase === 'day_vote'
+                ? '正在投票…'
+                : s.phase === 'last_words'
+                  ? '发表遗言…'
+                  : '夜间行动中…';
+          ctx.fillText(actLabel, x + 46, y + 66);
+        } else {
+          ctx.fillStyle = '#36543d';
+          ctx.fillText('存活', x + 46, y + 66);
+        }
+
+        // Day vote chip
+        const myVote = s.dayVotes?.[side];
+        if (myVote && s.phase === 'day_vote') {
+          const voteStr = myVote === 'ABSTAIN' ? '弃票' : `投 ${SIDES.indexOf(myVote) + 1}号`;
+          ctx.fillStyle = '#243628';
+          ctx.fillRect(x + 8, y + 86, cardW - 16, 22);
+          ctx.fillStyle = '#f5ce54';
+          ctx.font = 'bold 10.5px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(voteStr, x + cardW / 2, y + 101);
+        } else if (night && s.pendingWolfTarget === side) {
+          // God-View wolf knife reticle
+          ctx.fillStyle = '#8c2323';
+          ctx.fillRect(x + 8, y + 86, cardW - 16, 22);
+          ctx.fillStyle = '#fff2f0';
+          ctx.font = 'bold 10px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('狼人锁定刀口!', x + cardW / 2, y + 101);
+        } else if (s.phase === 'finished' && s.winnerSides?.includes(side)) {
+          ctx.fillStyle = '#2d6e4e';
+          ctx.fillRect(x + 8, y + 86, cardW - 16, 22);
+          ctx.fillStyle = '#fff6d1';
+          ctx.font = 'bold 10.5px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('胜利阵营', x + cardW / 2, y + 101);
+        } else if (slot?.modelLabel) {
+          ctx.fillStyle = '#536658';
+          ctx.font = '9.5px monospace';
+          ctx.textAlign = 'left';
+          const shortModel =
+            slot.modelLabel.length > 18 ? `${slot.modelLabel.slice(0, 17)}…` : slot.modelLabel;
+          ctx.fillText(shortModel, x + 8, y + 102);
+        }
+      });
+
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, [mini]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={mini ? 240 : 640}
+      height={mini ? 126 : 440}
+      className={mini ? 'stage-canvas mini' : 'stage-canvas'}
+    />
+  );
+};

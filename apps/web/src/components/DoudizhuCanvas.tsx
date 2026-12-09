@@ -20,6 +20,9 @@ const SIDE_THEME: Record<Side, { label: string; main: string; light: string; dar
   red: { label: '红方', main: '#d6473c', light: '#f8a59e', dark: '#7c211b', bg: '#451d1a' },
   blue: { label: '蓝方', main: '#3878c4', light: '#93c5fd', dark: '#1c406e', bg: '#182b45' },
   green: { label: '金方', main: '#d4a72c', light: '#ffe680', dark: '#6b5211', bg: '#3b3012' },
+  yellow: { label: '黄方', main: '#c9971c', light: '#fce79c', dark: '#6b5211', bg: '#3b3012' },
+  purple: { label: '紫方', main: '#7b4fa8', light: '#d6b8f5', dark: '#422661', bg: '#28183b' },
+  orange: { label: '橙方', main: '#d46c2b', light: '#f7c49e', dark: '#733410', bg: '#3d1e0c' },
 };
 
 function drawPixelSuit(
@@ -700,7 +703,7 @@ export const DoudizhuCanvas: React.FC<Props> = ({ state, compact = false, player
 
       // 3. Center Trick & Seat Status Zone (y: 174..308)
       // Show per-seat bid or pass callout bubbles cleanly outside center trick label
-      const seatAnchor: Record<Side, [number, number]> = {
+      const seatAnchor: Partial<Record<Side, [number, number]>> = {
         blue: [108, 200],
         green: [532, 200],
         red: [108, 266],
@@ -708,12 +711,12 @@ export const DoudizhuCanvas: React.FC<Props> = ({ state, compact = false, player
 
       for (const side of ['blue', 'green', 'red'] as const) {
         const act = s.seatAction[side];
-        if (!act) continue;
+        const anchor = seatAnchor[side];
+        if (!act || !anchor) continue;
+        const [ax, ay] = anchor;
         if (act.kind === 'bid') {
-          const [ax, ay] = seatAnchor[side];
           drawActionBubble(ctx, ax, ay, `${SIDE_THEME[side].label}: ${act.label}`, act.bid ? 'bid' : 'pass');
         } else if (act.kind === 'pass') {
-          const [ax, ay] = seatAnchor[side];
           drawActionBubble(ctx, ax, ay, `${SIDE_THEME[side].label} · 不出`, 'pass');
         }
       }

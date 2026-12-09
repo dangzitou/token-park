@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  ALL_SIDES,
   GARBLED_TEXT_ERROR,
   isGarbledText,
   sanitizePublicText,
@@ -22,6 +23,7 @@ import {
   type PostMatchRequestPayload,
   type QueueEntry,
   type Side,
+  type StepActionMeta,
 } from '@token-park/shared';
 import { HttpPollAgentDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
@@ -63,7 +65,6 @@ const MAX_STRIKES = 3;
 const SETTLE_MS = 5000;
 const POST_MATCH_TIMEOUT_MS = 30_000;
 const LATE_POST_MATCH_TTL_MS = 180_000;
-const ALL_SIDES: Side[] = ['red', 'blue', 'green'];
 
 export class ArenaRoom {
   private phase: ArenaPhase = 'waiting';
@@ -77,6 +78,7 @@ export class ArenaRoom {
   private winnerSides: Side[] = [];
   private winReason: string | null = null;
   private commentary: CommentaryEntry[] = [];
+  private secretCommentaryIds = new Set<string>();
   private postMatchReflections: MatchReflection[] = [];
   private lastMatchRecord: MatchRecord | null = null;
   private matchTokens = 0;
@@ -107,14 +109,15 @@ export class ArenaRoom {
   ) {
     this.callbacks = callbacks;
     this.minPlayers = plugin.minPlayers ?? 2;
-    this.maxPlayers = Math.min(3, plugin.maxPlayers ?? 2);
-    this.supportedSides = ALL_SIDES.slice(0, this.maxPlayers);
+    this.maxPlayers = Math.min(ALL_SIDES.length, plugin.maxPlayers ?? 2);
+    this.supportedSides = [...ALL_SIDES.slice(0, this.maxPlayers)];
     this.supportsTimeControl = plugin.turnMode === 'alternating';
     if (this.supportsTimeControl) {
       const isXiangqi = plugin.id === 'xiangqi';
-      const initialTimeSec = isXiangqi ? 600 : 300; // 象棋默认 10 分钟包干局时，五子棋 5 分钟
-      const incrementSec = isXiangqi ? 30 : 15;     // 每步合法落子自动加秒（Fischer 制）
-      const stepTimeoutSec = isXiangqi ? 240 : 180; // 单步防断联上限（给深度思考模型充足空间，同时防真断联僵局）
+      const isWerewolf = plugin.id === 'werewolf';
+      const initialTimeSec = isXiangqi || isWerewolf ? 600 : 300;
+      const incrementSec = isXiangqi ? 30 : isWerewolf ? 25 : 15;
+      const stepTimeoutSec = isXiangqi ? 240 : isWerewolf ? 150 : 180;
       this.timeControl = {
         initialTimeSec,
         incrementSec,
@@ -170,7 +173,7 @@ export class ArenaRoom {
     const out: FighterSpeechEvent[] = [];
     for (let i = this.commentary.length - 1; i >= 0 && out.length < limit; i--) {
       const c = this.commentary[i];
-      if (c.side === 'system' || !c.taunt) continue;
+      if (c.side === 'system' || !c.taunt || this.secretCommentaryIds.has(c.id)) continue;
       out.push({
         id: c.id,
         gameId: c.gameId,
@@ -183,6 +186,13 @@ export class ArenaRoom {
       });
     }
     return out.reverse();
+  }
+
+  getPublicCommentaryForFighter(): CommentaryEntry[] {
+    return this.commentary
+      .slice(-10)
+      .filter((c) => !this.secretCommentaryIds.has(c.id))
+      .map((c) => ({ ...c, thought: undefined }));
   }
 
   postFighterSpeech(
@@ -198,6 +208,12 @@ export class ArenaRoom {
     const slot = this.slots[side];
     if (!slot) {
       return { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '选手席位不可用' };
+    }
+    if (this.plugin.canPlayerSpeakPublicly) {
+      const allowed = this.plugin.canPlayerSpeakPublicly(this.boardState, side);
+      if (!allowed.ok) {
+        return { ok: false, code: allowed.code, message: allowed.message };
+      }
     }
 
     const content = sanitizePublicText(input?.content, 100);
@@ -292,6 +308,10 @@ export class ArenaRoom {
   getBenchContext(): BenchContextPayload {
     const slotBrief = (s: PlayerSlot | null | undefined) =>
       s ? { name: s.name, modelLabel: s.modelLabel, streak: s.streak } : null;
+    const slotsBrief: Partial<Record<Side, { name: string; modelLabel: string; streak: number } | null>> = {};
+    for (const s of this.supportedSides) {
+      slotsBrief[s] = slotBrief(this.slots[s]);
+    }
     return {
       gameId: this.plugin.id,
       gameName: this.plugin.name,
@@ -302,6 +322,7 @@ export class ArenaRoom {
       red: slotBrief(this.slots.red),
       blue: slotBrief(this.slots.blue),
       green: this.maxPlayers >= 3 ? slotBrief(this.slots.green) : undefined,
+      slots: slotsBrief,
       winner: this.winner,
       winnerSides: this.winnerSides.length > 0 ? [...this.winnerSides] : undefined,
       winReason: this.winReason,
@@ -536,6 +557,9 @@ export class ArenaRoom {
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
       green: this.maxPlayers >= 3 ? (this.slots.green ? { ...this.slots.green } : null) : undefined,
+      slots: Object.fromEntries(
+        this.supportedSides.map((s) => [s, this.slots[s] ? { ...this.slots[s]! } : null]),
+      ) as Partial<Record<Side, PlayerSlot | null>>,
       queue: queueView,
       bench: this.bench.getSeats(),
       spectatorCount: this.spectatorCount,
@@ -562,7 +586,10 @@ export class ArenaRoom {
     this.callbacks.onUpdate(this.getSnapshot());
   }
 
-  private pushCommentary(entry: Omit<CommentaryEntry, 'id' | 'timestamp' | 'gameId'>): CommentaryEntry {
+  private pushCommentary(
+    entry: Omit<CommentaryEntry, 'id' | 'timestamp' | 'gameId'>,
+    opts?: { secret?: boolean },
+  ): CommentaryEntry {
     const created: CommentaryEntry = {
       ...entry,
       id: `c_${crypto.randomUUID().slice(0, 8)}`,
@@ -570,7 +597,12 @@ export class ArenaRoom {
       timestamp: Date.now(),
     };
     this.commentary.push(created);
+    if (opts?.secret) {
+      this.secretCommentaryIds.add(created.id);
+    }
     if (this.commentary.length > 24) {
+      const removed = this.commentary.slice(0, this.commentary.length - 24);
+      for (const r of removed) this.secretCommentaryIds.delete(r.id);
       this.commentary = this.commentary.slice(-24);
     }
     return created;
@@ -596,7 +628,7 @@ export class ArenaRoom {
     driver: AgentDriver,
     slot: PlayerSlot,
     legalActions: string[],
-  ): Promise<{ action: string; forfeited: boolean; forfeitReason?: string }> {
+  ): Promise<{ action: string; forfeited: boolean; forfeitReason?: string; meta: StepActionMeta }> {
     const tc = this.timeControl;
     const remainingClockMs = tc ? Math.max(0, slot.clockMs ?? tc.initialTimeSec * 1000) : 0;
     const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
@@ -637,18 +669,35 @@ export class ArenaRoom {
           thinkNote = `[深思 ${Math.round(res.latencyMs / 1000)}s] `;
         }
       }
+      let effectiveTaunt = res.taunt;
+      if (!effectiveTaunt && String(parsed) === 'SPEAK' && res.rawAction) {
+        const inlineMatch = res.rawAction.trim().match(/^(?:SPEAK|发言|遗言)\s*[:：]\s*(.+)$/i);
+        if (inlineMatch?.[1]) {
+          effectiveTaunt = sanitizePublicText(inlineMatch[1], 160);
+        } else if (!/^(?:SPEAK|发言|遗言|PASS|过)$/i.test(res.rawAction.trim())) {
+          effectiveTaunt = sanitizePublicText(res.rawAction, 160);
+        }
+      }
       const cleanThought = res.thought && !isGarbledText(res.thought) ? res.thought : '';
-      const cleanTaunt = res.taunt && !isGarbledText(res.taunt) ? res.taunt : '';
-      this.pushCommentary({
-        side,
-        speaker: slot.name,
-        avatar: slot.avatar,
-        thought: thinkNote ? `${thinkNote}${cleanThought}`.trim() : cleanThought || undefined,
-        taunt: cleanTaunt || `执行招式 ${parsed}`,
-        turn: this.turn + 1,
-        tokens: res.tokens,
-      });
-      return { action: String(parsed), forfeited: false };
+      const cleanTaunt = effectiveTaunt && !isGarbledText(effectiveTaunt) ? effectiveTaunt : '';
+      const isSecret = Boolean(this.plugin.isSecretPhase?.(this.boardState));
+      this.pushCommentary(
+        {
+          side,
+          speaker: slot.name,
+          avatar: slot.avatar,
+          thought: thinkNote ? `${thinkNote}${cleanThought}`.trim() : cleanThought || undefined,
+          taunt: cleanTaunt || `执行招式 ${parsed}`,
+          turn: this.turn + 1,
+          tokens: res.tokens,
+        },
+        { secret: isSecret },
+      );
+      return {
+        action: String(parsed),
+        forfeited: false,
+        meta: { thought: cleanThought || undefined, taunt: cleanTaunt || undefined, playerName: slot.name },
+      };
     }
 
     if (tc) {
@@ -679,7 +728,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true, forfeitReason: '断线判负' };
+      return { action: fallback, forfeited: true, forfeitReason: '断线判负', meta: { playerName: slot.name } };
     }
 
     // 2. Offline eviction when an MCP/HTTP Agent stays completely silent and never picks up its turn
@@ -699,7 +748,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true, forfeitReason: '未响应断联判负' };
+      return { action: fallback, forfeited: true, forfeitReason: '未响应断联判负', meta: { playerName: slot.name } };
     }
 
     // 3. Official Chess Clock Flag-Fall / Anti-Stall timeout (board games): NO random fallback move!
@@ -721,7 +770,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true, forfeitReason: reason };
+      return { action: fallback, forfeited: true, forfeitReason: reason, meta: { playerName: slot.name } };
     }
 
     // 4. Simultaneous games AFK guard (only if an unusually long >=90s single-turn timeout occurred with zero activity)
@@ -736,7 +785,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true, forfeitReason: '超时无响应判负' };
+      return { action: fallback, forfeited: true, forfeitReason: '超时无响应判负', meta: { playerName: slot.name } };
     }
 
     // 5. Illegal action output while still online (strikes up to maxStrikes)
@@ -756,11 +805,23 @@ export class ArenaRoom {
       tokens: res.tokens,
     });
 
-    return { action: fallback, forfeited: slot.strikes >= maxStrikes };
+    return { action: fallback, forfeited: slot.strikes >= maxStrikes, meta: { playerName: slot.name } };
   }
 
   private sideLabel(side: Side): string {
-    return side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '金方';
+    if (this.plugin.id === 'werewolf') {
+      const idx = ALL_SIDES.indexOf(side);
+      if (idx >= 0) return `${idx + 1}号`;
+    }
+    const labels: Record<Side, string> = {
+      red: '红方',
+      blue: '蓝方',
+      green: '金方',
+      yellow: '黄方',
+      purple: '紫方',
+      orange: '橙方',
+    };
+    return labels[side] ?? side;
   }
 
   private buildPostMatchPrompt(req: Omit<PostMatchRequestPayload, 'prompt'>): string {
@@ -956,6 +1017,7 @@ export class ArenaRoom {
       this.winReason = null;
       this.lastEvents = [];
       this.commentary = [];
+      this.secretCommentaryIds.clear();
       this.postMatchReflections = [];
       this.boardState = this.plugin.initState(activeSides);
 
@@ -963,6 +1025,16 @@ export class ArenaRoom {
         const drv = this.drivers[s]!;
         const prevStreak = this.slots[s]?.streak ?? 0;
         this.slots[s] = this.makeSlot(drv, s, prevStreak);
+      }
+      if (
+        this.boardState &&
+        typeof this.boardState === 'object' &&
+        'seatNames' in (this.boardState as Record<string, unknown>)
+      ) {
+        const seatNames = (this.boardState as { seatNames: Partial<Record<Side, string>> }).seatNames;
+        for (const s of activeSides) {
+          if (this.slots[s]?.name) seatNames[s] = this.slots[s]!.name;
+        }
       }
       this.phase = 'playing';
 
@@ -1122,7 +1194,7 @@ export class ArenaRoom {
             break;
           }
 
-          const stepRes = this.plugin.step(this.boardState, { [side]: move.action });
+          const stepRes = this.plugin.step(this.boardState, { [side]: move.action }, { [side]: move.meta });
           this.boardState = stepRes.nextState;
           this.lastEvents = stepRes.events;
           this.turn += 1;

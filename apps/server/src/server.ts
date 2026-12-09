@@ -222,7 +222,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
           const safeBoardState = arena.plugin.sanitizeStateForPlayer
             ? arena.plugin.sanitizeStateForPlayer(snap.boardState, fighterSide)
             : snap.boardState;
-          socket.emit('arena:snapshot', { ...snap, boardState: safeBoardState, danmaku: [] });
+          const isSecret = Boolean(arena.plugin.isSecretPhase?.(snap.boardState));
+          socket.emit('arena:snapshot', {
+            ...snap,
+            boardState: safeBoardState,
+            commentary: arena.getPublicCommentaryForFighter(),
+            lastEvents: isSecret ? [] : snap.lastEvents,
+            danmaku: [],
+          });
           return;
         }
         socket.join(`arena:${gameId}`);

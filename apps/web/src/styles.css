@@ -464,6 +464,85 @@ canvas {
   height: auto !important;
 }
 
+/* 6-Player Werewolf Council Roster Bar */
+.werewolf-roster-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
+.werewolf-seats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.ww-seat-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  background: var(--cream);
+  border: 2px solid var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 0;
+}
+
+.ww-seat-chip.empty {
+  border-style: dashed;
+  cursor: pointer;
+  opacity: 0.82;
+}
+
+.ww-seat-chip.turn-active {
+  box-shadow: 0 0 0 2px #f5ce54, inset 0 0 0 1px #e39b14;
+  background: #fff9e0;
+}
+
+.ww-seat-num {
+  padding: 1px 4px;
+  color: #fffdf4;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.ww-seat-chip.red .ww-seat-num { background: #c9473d; }
+.ww-seat-chip.blue .ww-seat-num { background: #3875b5; }
+.ww-seat-chip.green .ww-seat-num { background: #4d8c4a; }
+.ww-seat-chip.yellow .ww-seat-num { background: #c9971c; }
+.ww-seat-chip.purple .ww-seat-num { background: #7b4fa8; }
+.ww-seat-chip.orange .ww-seat-num { background: #d46c2b; }
+
+.ww-seat-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.ww-seat-empty {
+  color: #6c7c6f;
+  font-weight: 500;
+  font-size: 10px;
+}
+
+.ww-clock-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .werewolf-roster-bar {
+    grid-template-columns: 1fr;
+  }
+  .werewolf-seats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .stage-banner-overlay {
   position: absolute;
   inset: 0;
