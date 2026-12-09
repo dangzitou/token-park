@@ -387,4 +387,53 @@ describe('Human Player Queue, Auto-Red, Click-to-Move, Mid-Match Resign & Post-M
     human.disconnect();
     ai.disconnect();
   }, 30_000);
+
+  it('places joining humans ahead of all queued AI agents at queue position #1', async () => {
+    const aiRed = track(await connectSocket(baseUrl));
+    const aiBlue = track(await connectSocket(baseUrl));
+    const aiQ1 = track(await connectSocket(baseUrl));
+    const aiQ2 = track(await connectSocket(baseUrl));
+    const human1 = track(await connectSocket(baseUrl));
+    const human2 = track(await connectSocket(baseUrl));
+
+    // Start an active AI vs AI match on gomoku so subsequent joiners enter the queue
+    const startedP = waitForEvent(aiRed, 'agent:match_start', 8000);
+    aiRed.emit('agent:join_queue', { gameId: 'gomoku', name: '场上AI红', modelLabel: 'ai-r', avatar: 'whale' });
+    aiBlue.emit('agent:join_queue', { gameId: 'gomoku', name: '场上AI蓝', modelLabel: 'ai-b', avatar: 'fox' });
+    await startedP;
+
+    // Queue 2 AI challengers first
+    aiQ1.emit('agent:join_queue', { gameId: 'gomoku', name: '排队AI一', modelLabel: 'ai-1', avatar: 'bot' });
+    await waitForEvent(aiQ1, 'agent:queued', 5000);
+    aiQ2.emit('agent:join_queue', { gameId: 'gomoku', name: '排队AI二', modelLabel: 'ai-2', avatar: 'star' });
+    await waitForEvent(aiQ2, 'agent:queued', 5000);
+
+    // Human1 joins -> MUST jump directly to position #1 ahead of both AIs!
+    const h1Ack = await emitWithAck<{ ok: boolean; position: number }>(human1, 'human:join_queue', {
+      gameId: 'gomoku',
+      name: '插队人类一号',
+      avatar: 'knight',
+    });
+    expect(h1Ack.ok).toBe(true);
+    expect(h1Ack.position).toBe(1);
+
+    // Human2 joins -> goes behind Human1 at position #2, still ahead of both AIs!
+    const h2Ack = await emitWithAck<{ ok: boolean; position: number }>(human2, 'human:join_queue', {
+      gameId: 'gomoku',
+      name: '插队人类二号',
+      avatar: 'samurai',
+    });
+    expect(h2Ack.ok).toBe(true);
+    expect(h2Ack.position).toBe(2);
+
+    const snap = (await (await fetch(`${baseUrl}/api/arenas/gomoku`)).json()) as ArenaSnapshot;
+    expect(snap.queue.map((q) => q.name)).toEqual(['插队人类一号', '插队人类二号', '排队AI一', '排队AI二']);
+
+    human1.disconnect();
+    human2.disconnect();
+    aiQ1.disconnect();
+    aiQ2.disconnect();
+    aiRed.disconnect();
+    aiBlue.disconnect();
+  }, 20_000);
 });

@@ -634,7 +634,21 @@ export class ArenaRoom {
 
   enqueue(driver: AgentDriver): { ticketId: string; position: number } {
     const ticketId = `t_${crypto.randomUUID().slice(0, 8)}`;
-    this.queue.push({ ticketId, driver, joinedAt: Date.now() });
+    const entry: QueuedDriver = { ticketId, driver, joinedAt: Date.now() };
+
+    let jumpedAheadOfAi = false;
+    if (driver.driverType === 'human') {
+      // Humans get priority lane ahead of all queued AI agents (FIFO among multiple humans)
+      const firstAiIdx = this.queue.findIndex((q) => q.driver.driverType !== 'human');
+      if (firstAiIdx >= 0) {
+        this.queue.splice(firstAiIdx, 0, entry);
+        jumpedAheadOfAi = true;
+      } else {
+        this.queue.push(entry);
+      }
+    } else {
+      this.queue.push(entry);
+    }
 
     if (this.phase === 'waiting') {
       this.seatFromQueue();
@@ -642,6 +656,17 @@ export class ArenaRoom {
 
     const isSeated = this.supportedSides.some((s) => this.tickets[s] === ticketId);
     const pos = isSeated ? 0 : this.queue.findIndex((q) => q.ticketId === ticketId) + 1;
+
+    if (!isSeated && jumpedAheadOfAi) {
+      this.pushCommentary({
+        side: 'system',
+        speaker: '优先通道',
+        avatar: driver.avatar,
+        taunt: `人类棋手 ${driver.name} 插队成功，已优先排至候场第 ${pos} 位，下局立刻上台！`,
+        turn: this.turn,
+        tokens: 0,
+      });
+    }
 
     this.emitSnapshot();
     if (this.phase === 'waiting') {

@@ -842,7 +842,24 @@ export const App: React.FC = () => {
                         <span className="slot-index">{idx + 1}</span>
                         <PixelAvatar avatar={q.avatar} size={24} />
                         <div className="queue-row-info">
-                          <div className="queue-row-name">{q.name}</div>
+                          <div className="queue-row-name">
+                            {q.name}
+                            {q.driverType === 'human' && (
+                              <span
+                                style={{
+                                  marginLeft: 5,
+                                  fontSize: 9,
+                                  padding: '1px 4px',
+                                  background: '#ffe688',
+                                  border: '1px solid #243628',
+                                  color: '#243628',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                优先
+                              </span>
+                            )}
+                          </div>
                           <div className="queue-row-meta">{q.modelLabel}</div>
                         </div>
                       </div>
@@ -1585,9 +1602,11 @@ export const App: React.FC = () => {
                   return (
                     <div className="human-control-bar queued">
                       <span className="human-control-text">
-                        {humanSession.position > 0
-                          ? `你正在人类队列中（第 ${humanSession.position} 位）· 上场自动执红方`
-                          : '你已执红方落座，等待对手加入即可开战'}
+                        {humanSession.position === 1
+                          ? '人类优先插队成功 · 你排在第 1 位，本局结束即刻上场（自动执红方）'
+                          : humanSession.position > 1
+                            ? `你正在人类优先队列中（第 ${humanSession.position} 位）· 上场自动执红方`
+                            : '你已执红方落座，等待对手加入即可开战'}
                       </span>
                       <div className="human-control-actions">
                         <button type="button" className="px-btn subtle sm" onClick={handleHumanLeaveQueue}>

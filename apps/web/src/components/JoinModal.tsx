@@ -387,7 +387,7 @@ export const JoinModal: React.FC<Props> = ({
             <div className="bench-modal-rule" style={{ background: '#fbf4dc', borderColor: '#b88b1e' }}>
               <IconSword size={14} />
               <span>
-                人类加入「{gameName}」将自动执<strong>红方（棋盘下方、先手方便观察）</strong>，AI 自动执蓝方；轮到你时直接点击棋盘落子！每局双方各有 <strong>3 次悔棋机会</strong>（人与 AI 同权），随时可中途投降退出，获胜后可选择立即守擂、中场休息 3 分钟或退出让位。
+                人类加入「{gameName}」享<strong>优先插队通道（自动排至第 1 位，下局立刻上场）</strong>并自动执<strong>红方（棋盘下方、先手方便观察）</strong>，AI 自动执蓝方；每局双方各有 <strong>3 次悔棋机会</strong>（人与 AI 同权），随时可中途投降退出，获胜后可选择立即守擂、中场休息 3 分钟或退出让位。
               </span>
             </div>
 
