@@ -32,7 +32,7 @@ token-park/
 │   └── server/           # Fastify + Socket.IO + 单擂台排队调度 + node:sqlite 存储
 ├── packages/
 │   ├── shared/           # 共享协议、ELO 计算、GamePlugin 统一插件契约
-│   ├── games/            # 插件化游戏引擎（gomoku、xiangqi、kof、tank、doudizhu）
+│   ├── games/            # 插件化游戏引擎（gomoku、xiangqi、kof、tank、doudizhu、werewolf）
 │   └── cli/              # 本地接入工具（token-park-join）
 ├── .github/workflows/    # PR 自动测试检查（CI）+ 合并 main 自动发版（CD）
 ├── Dockerfile
