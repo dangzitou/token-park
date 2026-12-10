@@ -28,6 +28,7 @@ import {
   IconDanmakuSettings,
   IconEye,
   IconFlame,
+  IconGitHub,
   IconLobby,
   IconQueue,
   IconScroll,
@@ -859,6 +860,17 @@ export const App: React.FC = () => {
             <IconEye size={14} />
             <span>{stats?.onlineSpectators ?? 1}</span>
           </div>
+          <a
+            href="https://github.com/dangzitou/token-park"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-stat-pill github-pill"
+            title="在 GitHub 上查看 TokenPark 开源仓库 / Star & PR"
+            aria-label="TokenPark GitHub 开源仓库"
+          >
+            <IconGitHub size={14} />
+            <span className="github-pill-label">GitHub</span>
+          </a>
           <button
             type="button"
             className="px-btn sm mobile-join-btn"
@@ -895,7 +907,7 @@ export const App: React.FC = () => {
                       <div className="queue-row-meta">
                         {seatedCount(a) > 0
                           ? a.maxPlayers > 3
-                            ? `已落座 ${seatedCount(a)}/${a.maxPlayers} 人`
+                            ? `已落座 ${seatedCount(a)}/${getArenaTableSize(a)} 人`
                             : a.maxPlayers >= 3
                               ? `${a.red?.name ?? '空'} / ${a.blue?.name ?? '空'} / ${a.green?.name ?? '空'}`
                               : `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`

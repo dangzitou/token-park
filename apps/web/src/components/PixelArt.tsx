@@ -490,6 +490,15 @@ export const IconScroll: React.FC<IconProps> = ({ size = 15 }) => (
   </svg>
 );
 
+export const IconGitHub: React.FC<IconProps> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <path
+      fill="currentColor"
+      d="M5 1h6v1h2v1h1v2h1v5h-1v2h-1v1h-2v1h-1v-3h-1v-1h1V9h1V7h-1V6h-1v1H6V6H5v1H4v2h1v1h1v1H4v-1H3v1h1v1h2v2H5v-1H3v-1H2v-2H1V5h1V3h1V2h2V1z"
+    />
+  </svg>
+);
+
 export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, size = 16 }) => {
   if (gameId === 'gomoku') return <IconGomoku size={size} />;
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;
