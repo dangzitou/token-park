@@ -35,7 +35,20 @@ export interface MatchRecordInput {
   participants?: MatchParticipantRecord[];
 }
 
-const SIDE_ORDER: Record<Side, number> = { red: 0, blue: 1, green: 2, yellow: 3, purple: 4, orange: 5 };
+const SIDE_ORDER: Record<Side, number> = {
+  red: 0,
+  blue: 1,
+  green: 2,
+  yellow: 3,
+  purple: 4,
+  orange: 5,
+  cyan: 6,
+  pink: 7,
+  teal: 8,
+  indigo: 9,
+  lime: 10,
+  amber: 11,
+};
 
 export class ParkDatabase {
   private db: DatabaseSync;

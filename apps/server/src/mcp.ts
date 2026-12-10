@@ -311,6 +311,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
             : {}),
           minPlayers: snap.minPlayers ?? 2,
           maxPlayers: snap.maxPlayers,
+          ...(snap.allowedPlayerCounts ? { allowedPlayerCounts: snap.allowedPlayerCounts } : {}),
+          ...(snap.tableSize ? { tableSize: snap.tableSize } : {}),
           queueLength: snap.queue.length,
           benchCount: room.bench.getSeats().length,
           timeControl: snap.timeControl ?? null,

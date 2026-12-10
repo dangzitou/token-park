@@ -7,6 +7,7 @@ import {
   doudizhuPlugin,
   werewolfPlugin,
   WEREWOLF_SIDES,
+  WEREWOLF_ALL_SIDES,
   SEAT_NUM,
   evaluateDdzCombo,
   comboBeats,
@@ -635,5 +636,129 @@ describe('Werewolf Plugin (6-Player Classic Social Deduction)', () => {
         expect(state.roles[w]).toBe('werewolf');
       }
     }
+  });
+
+  it('supports 9-player tier (3 wolves + seer + witch + hunter + 3 villagers) with Hunter shot & side-kill victory', () => {
+    const sides9 = WEREWOLF_ALL_SIDES.slice(0, 9);
+    let state = werewolfPlugin.initState(sides9);
+    expect(state.tableSize).toBe(9);
+    expect(state.winMode).toBe('side_kill');
+    const counts: Record<string, number> = {};
+    for (const s of sides9) {
+      counts[state.roles[s]] = (counts[state.roles[s]] ?? 0) + 1;
+    }
+    expect(counts).toEqual({ werewolf: 3, seer: 1, witch: 1, hunter: 1, villager: 3 });
+
+    const wolves = sides9.filter((s) => state.roles[s] === 'werewolf');
+    const seer = sides9.find((s) => state.roles[s] === 'seer')!;
+    const witch = sides9.find((s) => state.roles[s] === 'witch')!;
+    const hunter = sides9.find((s) => state.roles[s] === 'hunter')!;
+
+    // Night 1: Wolves kill Hunter, Seer checks wolf[0], Witch passes -> Hunter dies by wolf and triggers hunter_shot!
+    for (const w of wolves) {
+      state = werewolfPlugin.step(state, { [w]: `KILL:${SEAT_NUM[hunter]}` }).nextState;
+    }
+    state = werewolfPlugin.step(state, { [seer]: `CHECK:${SEAT_NUM[wolves[0]]}` }).nextState;
+    state = werewolfPlugin.step(state, { [witch]: 'PASS' }).nextState;
+
+    expect(state.phase).toBe('hunter_shot');
+    expect(state.activeSide).toBe(hunter);
+    const hunterLegal = werewolfPlugin.getLegalActions(state, hunter);
+    expect(hunterLegal).toContain(`SHOOT:${SEAT_NUM[wolves[0]]}`);
+    expect(werewolfPlugin.parseAction(`开枪带走${SEAT_NUM[wolves[0]]}号`, hunterLegal)).toBe(`SHOOT:${SEAT_NUM[wolves[0]]}`);
+
+    // Hunter shoots wolf[0] -> wolf[0] dies with cause 'hunter', then Night-1 last_words begins
+    state = werewolfPlugin.step(state, { [hunter]: `SHOOT:${SEAT_NUM[wolves[0]]}` }).nextState;
+    expect(state.alive[wolves[0]]).toBe(false);
+    expect(state.deathInfo[wolves[0]]?.cause).toBe('hunter');
+    expect(state.phase).toBe('last_words');
+
+    // Run a full 9-bot demo match to completion
+    let sim = werewolfPlugin.initState(sides9);
+    let simFinal: ReturnType<typeof werewolfPlugin.step> | null = null;
+    for (let i = 0; i < werewolfPlugin.maxTurns; i++) {
+      const s = werewolfPlugin.getActiveSide(sim) as (typeof sides9)[number];
+      const legal = werewolfPlugin.getLegalActions(sim, s);
+      const dec = werewolfPlugin.chooseDemoAction(sim, s);
+      expect(legal).toContain(dec.action);
+      const res = werewolfPlugin.step(sim, { [s]: dec.action });
+      sim = res.nextState;
+      if (res.winner) {
+        simFinal = res;
+        break;
+      }
+    }
+    expect(simFinal?.winner).not.toBeNull();
+    expect(sim.phase).toBe('finished');
+    expect(simFinal!.winnerSides!.length === 6 || simFinal!.winnerSides!.length === 3).toBe(true);
+  });
+
+  it('supports 12-player tier (4 wolves + seer + witch + hunter + guard + 4 villagers) with Guard protection, no consecutive guard & 2-digit seat parsing', () => {
+    const sides12 = WEREWOLF_ALL_SIDES.slice(0, 12);
+    let state = werewolfPlugin.initState(sides12);
+    expect(state.tableSize).toBe(12);
+    expect(state.winMode).toBe('side_kill');
+    expect(state.phase).toBe('night_guard');
+    expect(werewolfPlugin.isSecretPhase!(state)).toBe(true);
+
+    const counts: Record<string, number> = {};
+    for (const s of sides12) {
+      counts[state.roles[s]] = (counts[state.roles[s]] ?? 0) + 1;
+    }
+    expect(counts).toEqual({ werewolf: 4, seer: 1, witch: 1, hunter: 1, guard: 1, villager: 4 });
+
+    const guard = sides12.find((s) => state.roles[s] === 'guard')!;
+    const wolves = sides12.filter((s) => state.roles[s] === 'werewolf');
+    const seer = sides12.find((s) => state.roles[s] === 'seer')!;
+    const witch = sides12.find((s) => state.roles[s] === 'witch')!;
+    const villagers = sides12.filter((s) => state.roles[s] === 'villager');
+    const seat12 = sides12[11];
+
+    // Verify 2-digit action parsing (10/11/12)
+    expect(werewolfPlugin.parseAction('GUARD:12', [`GUARD:1`, `GUARD:12`, 'PASS'])).toBe('GUARD:12');
+    expect(werewolfPlugin.parseAction('守护12号', [`GUARD:1`, `GUARD:12`, 'PASS'])).toBe('GUARD:12');
+    expect(werewolfPlugin.parseAction('投11号', ['VOTE:1', 'VOTE:11', 'ABSTAIN'])).toBe('VOTE:11');
+
+    // Guard protects villagers[0]; Wolves attack villagers[0]; Witch passes -> Guard saves them (peaceful night!)
+    const protectedTarget = villagers[0];
+    state = werewolfPlugin.step(state, { [guard]: `GUARD:${SEAT_NUM[protectedTarget]}` }).nextState;
+
+    // Non-guard cannot see pendingGuardTarget
+    const wolfSanitized = werewolfPlugin.sanitizeStateForPlayer!(state, wolves[0]) as WerewolfState;
+    expect(wolfSanitized.pendingGuardTarget).toBeNull();
+    expect(wolfSanitized.lastGuardTarget).toBeNull();
+
+    for (const w of wolves) {
+      state = werewolfPlugin.step(state, { [w]: `KILL:${SEAT_NUM[protectedTarget]}` }).nextState;
+    }
+    state = werewolfPlugin.step(state, { [seer]: `CHECK:${SEAT_NUM[seat12 === seer ? wolves[0] : seat12]}` }).nextState;
+    state = werewolfPlugin.step(state, { [witch]: 'PASS' }).nextState;
+
+    expect(state.phase).toBe('day_speech');
+    expect(state.nightDeaths).toEqual([]);
+    expect(state.alive[protectedTarget]).toBe(true);
+    expect(state.lastGuardTarget).toBe(protectedTarget);
+
+    // Run a full 12-bot demo match to completion
+    let sim = werewolfPlugin.initState(sides12);
+    let simFinal: ReturnType<typeof werewolfPlugin.step> | null = null;
+    for (let i = 0; i < werewolfPlugin.maxTurns; i++) {
+      const s = werewolfPlugin.getActiveSide(sim) as (typeof sides12)[number];
+      const legal = werewolfPlugin.getLegalActions(sim, s);
+      if (sim.phase === 'night_guard' && sim.lastGuardTarget) {
+        expect(legal).not.toContain(`GUARD:${SEAT_NUM[sim.lastGuardTarget]}`);
+      }
+      const dec = werewolfPlugin.chooseDemoAction(sim, s);
+      expect(legal).toContain(dec.action);
+      const res = werewolfPlugin.step(sim, { [s]: dec.action });
+      sim = res.nextState;
+      if (res.winner) {
+        simFinal = res;
+        break;
+      }
+    }
+    expect(simFinal?.winner).not.toBeNull();
+    expect(sim.phase).toBe('finished');
+    expect(simFinal!.winnerSides!.length === 8 || simFinal!.winnerSides!.length === 4).toBe(true);
   });
 });

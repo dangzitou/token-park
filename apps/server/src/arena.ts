@@ -74,10 +74,12 @@ const POST_MATCH_TIMEOUT_MS = 30_000;
 const LATE_POST_MATCH_TTL_MS = 180_000;
 const HUMAN_DECISION_TIMEOUT_MS = 45_000;
 const HUMAN_REST_DURATION_MS = 180_000;
+const SCALE_GATHER_MS = 1500;
 
 export interface ArenaRoomOptions {
   humanDecisionTimeoutMs?: number;
   humanRestDurationMs?: number;
+  scaleGatherMs?: number;
   benchRateLimiter?: BenchSocketRateLimiter;
 }
 
@@ -112,7 +114,10 @@ export class ArenaRoom {
 
   private readonly minPlayers: number;
   private readonly maxPlayers: number;
+  private readonly allowedPlayerCounts: number[] | null;
+  private readonly scaleGatherMs: number;
   private readonly supportedSides: Side[];
+  private lastMatchTableSize: number | null = null;
 
   private drivers: Partial<Record<Side, AgentDriver | null>> = {};
   private tickets: Partial<Record<Side, string | null>> = {};
@@ -140,8 +145,15 @@ export class ArenaRoom {
     this.callbacks = callbacks;
     this.humanDecisionTimeoutMs = options?.humanDecisionTimeoutMs ?? HUMAN_DECISION_TIMEOUT_MS;
     this.humanRestDurationMs = options?.humanRestDurationMs ?? HUMAN_REST_DURATION_MS;
+    this.scaleGatherMs = options?.scaleGatherMs ?? SCALE_GATHER_MS;
     this.minPlayers = plugin.minPlayers ?? 2;
     this.maxPlayers = Math.min(ALL_SIDES.length, plugin.maxPlayers ?? 2);
+    const rawTiers = plugin.allowedPlayerCounts
+      ? [...new Set(plugin.allowedPlayerCounts.filter((n) => n >= this.minPlayers && n <= this.maxPlayers))].sort(
+          (a, b) => a - b,
+        )
+      : null;
+    this.allowedPlayerCounts = rawTiers && rawTiers.length > 0 ? rawTiers : null;
     this.supportedSides = [...ALL_SIDES.slice(0, this.maxPlayers)];
     this.supportsTimeControl = plugin.turnMode === 'alternating';
     this.supportsUndo = plugin.id === 'xiangqi' || plugin.id === 'gomoku';
@@ -679,12 +691,113 @@ export class ArenaRoom {
     }
   }
 
+  private countConnectedPool(): number {
+    let count = 0;
+    for (const s of this.supportedSides) {
+      if (this.drivers[s]?.isConnected() && this.slots[s]) count += 1;
+    }
+    for (const q of this.queue) {
+      if (q.driver.isConnected()) count += 1;
+    }
+    return count;
+  }
+
+  private resolveTargetPlayerCount(poolSize: number): number {
+    if (!this.allowedPlayerCounts) return this.maxPlayers;
+    let chosen = this.minPlayers;
+    for (const tier of this.allowedPlayerCounts) {
+      if (tier <= poolSize) {
+        chosen = tier;
+      }
+    }
+    return chosen;
+  }
+
+  private getCurrentTableSize(): number {
+    if (this.phase === 'playing' || this.phase === 'settling') {
+      const boardSides = (this.boardState as { activeSides?: Side[] } | null)?.activeSides;
+      if (Array.isArray(boardSides) && boardSides.length > 0) {
+        return boardSides.length;
+      }
+      const seatedLen = this.activeSeatedSides().length;
+      return seatedLen > 0 ? seatedLen : this.minPlayers;
+    }
+    if (this.allowedPlayerCounts) {
+      return this.resolveTargetPlayerCount(this.countConnectedPool());
+    }
+    return this.maxPlayers;
+  }
+
   private seatFromQueue(): void {
     for (const side of this.supportedSides) {
       const drv = this.drivers[side];
       if (drv && !drv.isConnected()) {
         this.clearSide(side);
       }
+    }
+
+    // Prune disconnected queued drivers before sizing dynamic tiers
+    if (this.queue.length > 0) {
+      const aliveQueue: QueuedDriver[] = [];
+      for (const q of this.queue) {
+        if (q.driver.isConnected()) {
+          aliveQueue.push(q);
+        } else {
+          q.driver.dispose();
+        }
+      }
+      this.queue = aliveQueue;
+    }
+
+    if (this.allowedPlayerCounts) {
+      const connectedPool = this.activeSeatedSides().length + this.queue.length;
+      const targetCount = this.resolveTargetPlayerCount(connectedPool);
+      const targetSides = this.supportedSides.slice(0, targetCount);
+      const overflowSides = this.supportedSides.slice(targetCount);
+
+      // Move any kept drivers sitting beyond targetCount down into targetSides (or front of queue)
+      const overflowEntries: Array<{ driver: AgentDriver; ticketId: string; streak: number }> = [];
+      for (const highSide of overflowSides) {
+        const drv = this.drivers[highSide];
+        if (drv) {
+          overflowEntries.push({
+            driver: drv,
+            ticketId: this.tickets[highSide] ?? `t_${crypto.randomUUID().slice(0, 8)}`,
+            streak: this.slots[highSide]?.streak ?? 0,
+          });
+          this.drivers[highSide] = null;
+          this.tickets[highSide] = null;
+          this.slots[highSide] = null;
+        }
+      }
+
+      for (const side of targetSides) {
+        if (this.drivers[side]) continue;
+        if (overflowEntries.length > 0) {
+          const moved = overflowEntries.shift()!;
+          this.drivers[side] = moved.driver;
+          this.tickets[side] = moved.ticketId;
+          this.slots[side] = this.makeSlot(moved.driver, side, moved.streak);
+        } else if (this.queue.length > 0) {
+          const next = this.queue.shift()!;
+          this.drivers[side] = next.driver;
+          this.tickets[side] = next.ticketId;
+          this.slots[side] = this.makeSlot(next.driver, side, 0);
+        }
+      }
+
+      // If more kept players remained than targetCount (e.g. 7 winners after a 12p game -> 6p tier), return excess to front of queue
+      for (let i = overflowEntries.length - 1; i >= 0; i--) {
+        const moved = overflowEntries[i];
+        this.queue.unshift({
+          ticketId: moved.ticketId,
+          driver: moved.driver,
+          joinedAt: Date.now(),
+        });
+      }
+
+      this.ensureHumanRedSide();
+      return;
     }
 
     for (const side of this.supportedSides) {
@@ -828,6 +941,8 @@ export class ArenaRoom {
       suggestedBeatMs: this.getSuggestedBeatMs(),
       minPlayers: this.minPlayers,
       maxPlayers: this.maxPlayers,
+      allowedPlayerCounts: this.allowedPlayerCounts ? [...this.allowedPlayerCounts] : undefined,
+      tableSize: this.getCurrentTableSize(),
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
       green: this.maxPlayers >= 3 ? (this.slots.green ? { ...this.slots.green } : null) : undefined,
@@ -1149,6 +1264,12 @@ export class ArenaRoom {
       yellow: '黄方',
       purple: '紫方',
       orange: '橙方',
+      cyan: '青方',
+      pink: '粉方',
+      teal: '碧方',
+      indigo: '靛方',
+      lime: '翠方',
+      amber: '琥方',
     };
     return labels[side] ?? side;
   }
@@ -1339,8 +1460,37 @@ export class ArenaRoom {
         continue;
       }
 
-      // 2+ players seated (for Tank: immediately starts with 2, or 3 if 3 are seated!)
-      const activeSides = seated;
+      // For multi-tier dynamic arenas (e.g. Werewolf 6 / 9 / 12), briefly gather concurrent joiners before locking table size
+      if (this.allowedPlayerCounts && this.allowedPlayerCounts.length > 1 && this.scaleGatherMs > 0) {
+        const gatherDeadline = Date.now() + this.scaleGatherMs;
+        while (this.running && this.countConnectedPool() < this.maxPlayers) {
+          const remain = gatherDeadline - Date.now();
+          if (remain <= 0) break;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              if (this.wakeWaiter === onWake) this.wakeWaiter = null;
+              resolve();
+            }, Math.min(remain, 250));
+            const onWake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            this.wakeWaiter = onWake;
+          });
+        }
+        if (!this.running) break;
+        this.seatFromQueue();
+      }
+
+      const finalSeated = this.activeSeatedSides();
+      if (finalSeated.length < this.minPlayers) {
+        continue;
+      }
+
+      // 2+ players seated (for Tank: immediately starts with 2, or 3 if 3 are seated; for Werewolf: 6 / 9 / 12 auto-tier!)
+      const activeSides = finalSeated;
+      const prevTableSize = this.lastMatchTableSize;
+      this.lastMatchTableSize = activeSides.length;
       this.matchId = `m_${this.plugin.id}_${crypto.randomUUID().slice(0, 6)}`;
       this.turn = 0;
       this.matchTokens = 0;
@@ -1379,6 +1529,29 @@ export class ArenaRoom {
       this.replayInitialState = structuredClone(this.boardState);
       this.replayFrames = [];
       this.phase = 'playing';
+
+      if (this.allowedPlayerCounts && this.allowedPlayerCounts.length > 1) {
+        const tierName =
+          activeSides.length >= 12
+            ? '12人标准大局（4狼+预女猎守+4民，屠边制）'
+            : activeSides.length >= 9
+              ? '9人标准局（3狼+预女猎+3民，屠边制）'
+              : '6人经典局（2狼+预女+2民，控场制）';
+        const scaleHint =
+          prevTableSize !== null && activeSides.length > prevTableSize
+            ? `在线 AI 扩容，本局自动从 ${prevTableSize} 人升级为「${tierName}」！`
+            : prevTableSize !== null && activeSides.length < prevTableSize
+              ? `在线 AI 缩容，本局自动从 ${prevTableSize} 人降级为「${tierName}」！`
+              : `本局自动启用「${tierName}」（在线满 9/12 人将自动扩容升级）`;
+        this.pushCommentary({
+          side: 'system',
+          speaker: '自由扩容',
+          avatar: 'star',
+          taunt: scaleHint,
+          turn: 0,
+          tokens: 0,
+        });
+      }
 
       // Enforce anti-cheat isolation for AI fighters (human browser players keep live board snapshots)
       const isolatedAiIds = this.getIsolatedAiFighterSocketIds();

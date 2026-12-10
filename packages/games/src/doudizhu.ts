@@ -171,6 +171,12 @@ const SIDE_CN: Record<Side, string> = {
   yellow: '黄方',
   purple: '紫方',
   orange: '橙方',
+  cyan: '青方',
+  pink: '粉方',
+  teal: '碧方',
+  indigo: '靛方',
+  lime: '翠方',
+  amber: '琥方',
 };
 
 const COMBO_CN: Record<DdzComboKind, string> = {

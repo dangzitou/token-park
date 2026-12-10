@@ -46,6 +46,7 @@ export interface CreateParkServerOptions {
   logLevel?: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   humanDecisionTimeoutMs?: number;
   humanRestDurationMs?: number;
+  scaleGatherMs?: number;
 }
 
 export interface ParkServerInstance {
@@ -211,6 +212,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       {
         humanDecisionTimeoutMs: options.humanDecisionTimeoutMs,
         humanRestDurationMs: options.humanRestDurationMs,
+        scaleGatherMs: options.scaleGatherMs,
         benchRateLimiter,
       },
     );

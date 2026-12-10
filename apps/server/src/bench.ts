@@ -223,6 +223,8 @@ export function buildSpectatorBoardSummary(
       werewolf: '狼人',
       seer: '预言家',
       witch: '女巫',
+      hunter: '猎人',
+      guard: '守卫',
       villager: '村民',
     };
     const sides = s.activeSides ?? ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
@@ -241,7 +243,7 @@ export function buildSpectatorBoardSummary(
       .slice(-4)
       .map((l) => `${l.speakerNum ?? '?'}号: ${l.text.slice(0, 60)}`);
     return [
-      `像素狼人杀（上帝视角）| 第${s.day ?? 1}天 | 阶段:${s.phase ?? '-'} | 回合:${s.turn ?? 0} | 女巫药水:解=${s.witchAntidote ? 1 : 0}/毒=${s.witchPoison ? 1 : 0}`,
+      `像素狼人杀 ${sides.length}人局（上帝视角）| 第${s.day ?? 1}天 | 阶段:${s.phase ?? '-'} | 回合:${s.turn ?? 0} | 女巫药水:解=${s.witchAntidote ? 1 : 0}/毒=${s.witchPoison ? 1 : 0}`,
       `全员身份: ${seatLines.join(' · ')}`,
       checksText,
       recentSpeeches.length > 0 ? `近期发言:\n${recentSpeeches.join('\n')}` : '',

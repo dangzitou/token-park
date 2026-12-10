@@ -7,20 +7,23 @@ import type {
   StepResult,
 } from '@token-park/shared';
 
-export type WerewolfRole = 'werewolf' | 'seer' | 'witch' | 'villager';
+export type WerewolfRole = 'werewolf' | 'seer' | 'witch' | 'hunter' | 'guard' | 'villager';
 export type PublicRoleView = WerewolfRole | 'unknown';
 export type WerewolfCamp = 'good' | 'wolf';
+export type WerewolfWinMode = 'parity' | 'side_kill';
 
 export type WerewolfPhase =
+  | 'night_guard'
   | 'night_wolf'
   | 'night_seer'
   | 'night_witch'
+  | 'hunter_shot'
   | 'last_words'
   | 'day_speech'
   | 'day_vote'
   | 'finished';
 
-export type DeathCause = 'wolf' | 'poison' | 'vote';
+export type DeathCause = 'wolf' | 'poison' | 'vote' | 'hunter';
 
 export interface DeathRecord {
   day: number;
@@ -73,12 +76,20 @@ export interface VoteRoundRecord {
 
 export interface WerewolfState {
   activeSides: Side[];
+  /** Game tier size: 6, 9, or 12 (optional for backward compatibility with legacy 6-player replays) */
+  tableSize?: 6 | 9 | 12;
+  /** 'parity' for 6p, 'side_kill' (屠边制) for 9p & 12p */
+  winMode?: WerewolfWinMode;
   day: number;
   turn: number;
   phase: WerewolfPhase;
   activeSide: Side;
   pendingQueue: Side[];
   lastWordsSource: 'night' | 'vote' | null;
+  /** Where to resume after a triggered Hunter shot completes */
+  hunterPendingAfter?: 'dawn' | 'vote_exile' | null;
+  /** Side of the Hunter currently taking their parting shot */
+  hunterShooter?: Side | null;
   roles: Record<Side, PublicRoleView>;
   alive: Record<Side, boolean>;
   deathInfo: Partial<Record<Side, DeathRecord>>;
@@ -89,6 +100,8 @@ export interface WerewolfState {
   wolfChat: WolfChatEntry[];
   pendingWolfTarget: Side | null;
   pendingPoisonTarget: Side | null;
+  pendingGuardTarget?: Side | null;
+  lastGuardTarget?: Side | null;
   witchAntidote: boolean | null;
   witchPoison: boolean | null;
   savedTonight: boolean;
@@ -104,7 +117,22 @@ export interface WerewolfState {
   winnerSides: Side[];
 }
 
+export const WEREWOLF_TIERS = [6, 9, 12] as const;
 export const WEREWOLF_SIDES: Side[] = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
+export const WEREWOLF_ALL_SIDES: Side[] = [
+  'red',
+  'blue',
+  'green',
+  'yellow',
+  'purple',
+  'orange',
+  'cyan',
+  'pink',
+  'teal',
+  'indigo',
+  'lime',
+  'amber',
+];
 
 export const SEAT_NUM: Record<Side, number> = {
   red: 1,
@@ -113,6 +141,12 @@ export const SEAT_NUM: Record<Side, number> = {
   yellow: 4,
   purple: 5,
   orange: 6,
+  cyan: 7,
+  pink: 8,
+  teal: 9,
+  indigo: 10,
+  lime: 11,
+  amber: 12,
 };
 
 export const NUM_TO_SIDE: Record<number, Side> = {
@@ -122,20 +156,30 @@ export const NUM_TO_SIDE: Record<number, Side> = {
   4: 'yellow',
   5: 'purple',
   6: 'orange',
+  7: 'cyan',
+  8: 'pink',
+  9: 'teal',
+  10: 'indigo',
+  11: 'lime',
+  12: 'amber',
 };
 
 export const ROLE_LABEL_CN: Record<PublicRoleView, string> = {
   werewolf: '狼人',
   seer: '预言家',
   witch: '女巫',
+  hunter: '猎人',
+  guard: '守卫',
   villager: '村民',
   unknown: '未知',
 };
 
 const PHASE_LABEL_CN: Record<WerewolfPhase, string> = {
+  night_guard: '守卫守护',
   night_wolf: '狼人密谋',
   night_seer: '预言家查验',
   night_witch: '女巫用药',
+  hunter_shot: '猎人开枪',
   last_words: '遗言阶段',
   day_speech: '白天发言',
   day_vote: '公投放逐',
@@ -146,19 +190,71 @@ const DEATH_CAUSE_CN: Record<DeathCause, string> = {
   wolf: '夜倒',
   poison: '毒杀',
   vote: '公投出局',
+  hunter: '猎人带走',
 };
 
-const BASE_ROLES: WerewolfRole[] = [
-  'werewolf',
-  'werewolf',
-  'seer',
-  'witch',
-  'villager',
-  'villager',
-];
+const ROLE_POOLS: Record<6 | 9 | 12, WerewolfRole[]> = {
+  6: ['werewolf', 'werewolf', 'seer', 'witch', 'villager', 'villager'],
+  9: ['werewolf', 'werewolf', 'werewolf', 'seer', 'witch', 'hunter', 'villager', 'villager', 'villager'],
+  12: [
+    'werewolf',
+    'werewolf',
+    'werewolf',
+    'werewolf',
+    'seer',
+    'witch',
+    'hunter',
+    'guard',
+    'villager',
+    'villager',
+    'villager',
+    'villager',
+  ],
+};
 
-function shuffleRoles(): WerewolfRole[] {
-  const arr = [...BASE_ROLES];
+export function resolveWerewolfTier(count: number): 6 | 9 | 12 {
+  if (count >= 12) return 12;
+  if (count >= 9) return 9;
+  return 6;
+}
+
+export function describeWerewolfTier(size: number): {
+  title: string;
+  rolesSummary: string;
+  winMode: WerewolfWinMode;
+  winRuleText: string;
+} {
+  const tier = resolveWerewolfTier(size);
+  if (tier === 12) {
+    return {
+      title: '12人标准大局（预女猎守）',
+      rolesSummary: '4狼人 + 1预言家 + 1女巫 + 1猎人 + 1守卫 + 4村民',
+      winMode: 'side_kill',
+      winRuleText: '全部狼人出局 => 好人胜；全灭神职或全灭村民（屠边），或存活狼人 >= 存活好人 => 狼人胜。',
+    };
+  }
+  if (tier === 9) {
+    return {
+      title: '9人标准局（预女猎）',
+      rolesSummary: '3狼人 + 1预言家 + 1女巫 + 1猎人 + 3村民',
+      winMode: 'side_kill',
+      winRuleText: '全部狼人出局 => 好人胜；全灭神职或全灭村民（屠边），或存活狼人 >= 存活好人 => 狼人胜。',
+    };
+  }
+  return {
+    title: '6人经典局（预女）',
+    rolesSummary: '2狼人 + 1预言家 + 1女巫 + 2村民',
+    winMode: 'parity',
+    winRuleText: '全部狼人出局 => 好人胜；存活狼人 >= 存活好人 => 狼人胜。',
+  };
+}
+
+function isGodRole(role: PublicRoleView | undefined): boolean {
+  return role === 'seer' || role === 'witch' || role === 'hunter' || role === 'guard';
+}
+
+function shuffleRoles(tier: 6 | 9 | 12): WerewolfRole[] {
+  const arr = [...ROLE_POOLS[tier]];
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -200,6 +296,25 @@ function checkWinner(state: WerewolfState): {
       winnerSides: getSidesByCamp(state, 'good'),
       reason: '所有狼人已被放逐或消灭，好人阵营获胜！',
     };
+  }
+  const winMode: WerewolfWinMode = state.winMode ?? (state.activeSides.length >= 9 ? 'side_kill' : 'parity');
+  if (winMode === 'side_kill') {
+    const aliveGods = state.activeSides.filter((s) => state.alive[s] && isGodRole(state.roles[s]));
+    const aliveVillagers = state.activeSides.filter((s) => state.alive[s] && state.roles[s] === 'villager');
+    if (aliveGods.length === 0) {
+      return {
+        camp: 'wolf',
+        winnerSides: getSidesByCamp(state, 'wolf'),
+        reason: '所有神职已出局（屠神达成），狼人阵营获胜！',
+      };
+    }
+    if (aliveVillagers.length === 0) {
+      return {
+        camp: 'wolf',
+        winnerSides: getSidesByCamp(state, 'wolf'),
+        reason: '所有村民已出局（屠民达成），狼人阵营获胜！',
+      };
+    }
   }
   if (aliveWolves.length >= aliveGood.length) {
     return {
@@ -265,16 +380,14 @@ function startNight(next: WerewolfState, dayNum: number, events: GameEvent[]): v
   next.wolfVotes = {};
   next.pendingWolfTarget = null;
   next.pendingPoisonTarget = null;
+  next.pendingGuardTarget = null;
   next.savedTonight = false;
   next.nightDeaths = [];
   next.dayVotes = {};
   next.lastWordsSource = null;
+  next.hunterPendingAfter = null;
+  next.hunterShooter = null;
 
-  const wolves = getAliveByRole(next, 'werewolf');
-  next.phase = 'night_wolf';
-  next.pendingQueue = [...wolves];
-  next.activeSide = wolves[0] ?? getAliveSides(next)[0] ?? 'red';
-  next.lastHeadline = `第 ${dayNum} 夜降临，天黑请闭眼，狼人请睁眼`;
   appendLog(next, {
     day: dayNum,
     phase: 'night_wolf',
@@ -282,6 +395,37 @@ function startNight(next: WerewolfState, dayNum: number, events: GameEvent[]): v
     text: `第 ${dayNum} 夜降临，天黑请闭眼！`,
   });
   events.push({ type: 'werewolf_night', payload: { day: dayNum } });
+
+  const guard = getAliveByRole(next, 'guard')[0];
+  if (guard) {
+    next.phase = 'night_guard';
+    next.pendingQueue = [guard];
+    next.activeSide = guard;
+    next.lastHeadline = `第 ${dayNum} 夜降临 · 守卫请睁眼选择守护目标`;
+    return;
+  }
+
+  enterNightWolves(next);
+}
+
+function enterNightWolves(next: WerewolfState): void {
+  const wolves = getAliveByRole(next, 'werewolf');
+  next.phase = 'night_wolf';
+  next.pendingQueue = [...wolves];
+  next.activeSide = wolves[0] ?? getAliveSides(next)[0] ?? 'red';
+  next.lastHeadline = `第 ${next.day} 夜降临，天黑请闭眼，狼人请睁眼`;
+}
+
+function advanceAfterGuard(
+  next: WerewolfState,
+  events: GameEvent[],
+): { winner: Side | null; winnerSides?: Side[]; winReason?: string } {
+  const wolves = getAliveByRole(next, 'werewolf');
+  if (wolves.length > 0) {
+    enterNightWolves(next);
+    return { winner: null };
+  }
+  return advanceAfterWolves(next, events);
 }
 
 function advanceAfterWolves(next: WerewolfState, events: GameEvent[]): { winner: Side | null; winnerSides?: Side[]; winReason?: string } {
@@ -309,12 +453,70 @@ function advanceAfterSeer(next: WerewolfState, events: GameEvent[]): { winner: S
   return resolveDawn(next, events);
 }
 
+function finalizeWin(
+  next: WerewolfState,
+  win: { camp: WerewolfCamp; winnerSides: Side[]; reason: string },
+): { winner: Side; winnerSides: Side[]; winReason: string } {
+  next.phase = 'finished';
+  next.pendingQueue = [];
+  next.hunterPendingAfter = null;
+  next.hunterShooter = null;
+  next.winnerCamp = win.camp;
+  next.winnerSides = win.winnerSides;
+  next.lastHeadline = win.reason;
+  appendLog(next, {
+    day: next.day,
+    phase: 'finished',
+    kind: 'system',
+    text: win.reason,
+  });
+  return {
+    winner: win.winnerSides[0] ?? 'red',
+    winnerSides: win.winnerSides,
+    winReason: win.reason,
+  };
+}
+
+function continueDawnAfterDeaths(
+  next: WerewolfState,
+): { winner: Side | null; winnerSides?: Side[]; winReason?: string } {
+  const win = checkWinner(next);
+  if (win) {
+    return finalizeWin(next, win);
+  }
+
+  // Night 1 victims get last words before Day 1 speeches
+  if (next.day === 1 && next.nightDeaths.length > 0) {
+    next.phase = 'last_words';
+    next.lastWordsSource = 'night';
+    next.pendingQueue = [...next.nightDeaths];
+    next.activeSide = next.nightDeaths[0];
+    next.lastHeadline = `首夜倒牌遗言：请 ${seatTag(next.activeSide, next.seatNames)} 发表遗言`;
+    return { winner: null };
+  }
+
+  const speechOrder = buildSpeechOrder(next, next.nightDeaths[0] ?? null);
+  next.phase = 'day_speech';
+  next.pendingQueue = speechOrder;
+  next.activeSide = speechOrder[0] ?? getAliveSides(next)[0] ?? 'red';
+  next.lastHeadline = `第 ${next.day} 天白天发言：请 ${seatTag(next.activeSide, next.seatNames)} 发言`;
+  return { winner: null };
+}
+
 function resolveDawn(
   next: WerewolfState,
   events: GameEvent[],
 ): { winner: Side | null; winnerSides?: Side[]; winReason?: string } {
+  const guardedTonight = next.pendingGuardTarget ?? null;
+  next.lastGuardTarget = guardedTonight;
+
   const deathsSet = new Set<Side>();
-  if (next.pendingWolfTarget && !next.savedTonight && next.alive[next.pendingWolfTarget]) {
+  if (
+    next.pendingWolfTarget &&
+    !next.savedTonight &&
+    guardedTonight !== next.pendingWolfTarget &&
+    next.alive[next.pendingWolfTarget]
+  ) {
     deathsSet.add(next.pendingWolfTarget);
     next.alive[next.pendingWolfTarget] = false;
     next.deathInfo[next.pendingWolfTarget] = { day: next.day, cause: 'wolf' };
@@ -345,42 +547,21 @@ function resolveDawn(
     payload: { day: next.day, deaths: nightDeaths.map((s) => SEAT_NUM[s]) },
   });
 
-  const win = checkWinner(next);
-  if (win) {
-    next.phase = 'finished';
-    next.pendingQueue = [];
-    next.winnerCamp = win.camp;
-    next.winnerSides = win.winnerSides;
-    next.lastHeadline = win.reason;
-    appendLog(next, {
-      day: next.day,
-      phase: 'finished',
-      kind: 'system',
-      text: win.reason,
-    });
-    return {
-      winner: win.winnerSides[0] ?? 'red',
-      winnerSides: win.winnerSides,
-      winReason: win.reason,
-    };
-  }
-
-  // Night 1 victims get last words before Day 1 speeches
-  if (next.day === 1 && nightDeaths.length > 0) {
-    next.phase = 'last_words';
-    next.lastWordsSource = 'night';
-    next.pendingQueue = [...nightDeaths];
-    next.activeSide = nightDeaths[0];
-    next.lastHeadline = `首夜倒牌遗言：请 ${seatTag(next.activeSide, next.seatNames)} 发表遗言`;
+  // If Hunter was killed by wolves (not poisoned) and there are alive targets, Hunter gets to fire!
+  const fallenHunter = nightDeaths.find(
+    (s) => next.roles[s] === 'hunter' && next.deathInfo[s]?.cause === 'wolf',
+  );
+  if (fallenHunter && getAliveSides(next).length > 0) {
+    next.phase = 'hunter_shot';
+    next.hunterPendingAfter = 'dawn';
+    next.hunterShooter = fallenHunter;
+    next.pendingQueue = [fallenHunter];
+    next.activeSide = fallenHunter;
+    next.lastHeadline = `猎人 ${seatTag(fallenHunter, next.seatNames)} 夜倒亮牌，可决定是否开枪带走一名玩家！`;
     return { winner: null };
   }
 
-  const speechOrder = buildSpeechOrder(next, nightDeaths[0] ?? null);
-  next.phase = 'day_speech';
-  next.pendingQueue = speechOrder;
-  next.activeSide = speechOrder[0] ?? getAliveSides(next)[0] ?? 'red';
-  next.lastHeadline = `第 ${next.day} 天白天发言：请 ${seatTag(next.activeSide, next.seatNames)} 发言`;
-  return { winner: null };
+  return continueDawnAfterDeaths(next);
 }
 
 function cleanSpeechText(raw: string | undefined, fallback: string, maxLen = 140): string {
@@ -395,12 +576,12 @@ function cleanSpeechText(raw: string | undefined, fallback: string, maxLen = 140
 
 function parseSeatFromRaw(raw: string): Side | null {
   const s = raw.trim().toLowerCase();
-  const numMatch = s.match(/([1-6])/);
+  const numMatch = s.match(/(1[0-2]|[1-9])/);
   if (numMatch) {
     const num = Number(numMatch[1]);
     return NUM_TO_SIDE[num] ?? null;
   }
-  for (const side of WEREWOLF_SIDES) {
+  for (const side of WEREWOLF_ALL_SIDES) {
     if (s.includes(side)) return side;
   }
   return null;
@@ -412,15 +593,20 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
   shortName: '狼人杀',
   turnMode: 'alternating',
   minPlayers: 6,
-  maxPlayers: 6,
-  maxTurns: 120,
+  maxPlayers: 12,
+  allowedPlayerCounts: [6, 9, 12],
+  maxTurns: 260,
   turnTimeoutMs: 75_000,
   demoStepDelayMs: 900,
 
   initState(activeSides?: Side[]): WerewolfState {
+    const tier = resolveWerewolfTier(activeSides?.length ?? 6);
     const sides =
-      activeSides && activeSides.length === 6 ? [...activeSides] : [...WEREWOLF_SIDES];
-    const shuffled = shuffleRoles();
+      activeSides && activeSides.length === tier
+        ? [...activeSides]
+        : WEREWOLF_ALL_SIDES.slice(0, tier);
+    const tierMeta = describeWerewolfTier(tier);
+    const shuffled = shuffleRoles(tier);
     const roles = {} as Record<Side, PublicRoleView>;
     const alive = {} as Record<Side, boolean>;
     sides.forEach((s, i) => {
@@ -428,15 +614,22 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       alive[s] = true;
     });
 
+    const guard = sides.find((s) => roles[s] === 'guard');
     const wolves = sides.filter((s) => roles[s] === 'werewolf');
+    const initialPhase: WerewolfPhase = guard ? 'night_guard' : 'night_wolf';
+    const initialQueue = guard ? [guard] : [...wolves];
     const state: WerewolfState = {
       activeSides: sides,
+      tableSize: tier,
+      winMode: tierMeta.winMode,
       day: 1,
       turn: 0,
-      phase: 'night_wolf',
-      activeSide: wolves[0] ?? sides[0],
-      pendingQueue: [...wolves],
+      phase: initialPhase,
+      activeSide: initialQueue[0] ?? sides[0],
+      pendingQueue: initialQueue,
       lastWordsSource: null,
+      hunterPendingAfter: null,
+      hunterShooter: null,
       roles,
       alive,
       deathInfo: {},
@@ -445,6 +638,8 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       wolfChat: [],
       pendingWolfTarget: null,
       pendingPoisonTarget: null,
+      pendingGuardTarget: null,
+      lastGuardTarget: null,
       witchAntidote: true,
       witchPoison: true,
       savedTonight: false,
@@ -457,12 +652,14 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         {
           id: 1,
           day: 1,
-          phase: 'night_wolf',
+          phase: initialPhase,
           kind: 'system',
-          text: '6 人经典局开局（2狼人 / 1预言家 / 1女巫 / 2村民）。第 1 夜降临，天黑请闭眼！',
+          text: `${tierMeta.title}开局（${tierMeta.rolesSummary}）。第 1 夜降临，天黑请闭眼！`,
         },
       ],
-      lastHeadline: '第 1 夜降临 · 狼人请睁眼密谋刀口',
+      lastHeadline: guard
+        ? '第 1 夜降临 · 守卫请睁眼选择守护目标'
+        : '第 1 夜降临 · 狼人请睁眼密谋刀口',
       winnerCamp: null,
       winnerSides: [],
     };
@@ -475,6 +672,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
   isSecretPhase(state: WerewolfState): boolean {
     return (
+      state.phase === 'night_guard' ||
       state.phase === 'night_wolf' ||
       state.phase === 'night_seer' ||
       state.phase === 'night_witch'
@@ -484,6 +682,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
   canPlayerSpeakPublicly(state: WerewolfState, side: Side) {
     if (state.phase === 'finished') return { ok: true as const };
     if (
+      state.phase === 'night_guard' ||
       state.phase === 'night_wolf' ||
       state.phase === 'night_seer' ||
       state.phase === 'night_witch'
@@ -494,7 +693,10 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         message: '天黑请闭眼！夜晚阶段禁止公开发言，请等待天亮讨论回合',
       };
     }
-    if (!state.alive[side] && !(state.phase === 'last_words' && state.activeSide === side)) {
+    if (
+      !state.alive[side] &&
+      !((state.phase === 'last_words' || state.phase === 'hunter_shot') && state.activeSide === side)
+    ) {
       return {
         ok: false as const,
         code: 'PLAYER_ELIMINATED',
@@ -506,6 +708,16 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
   getLegalActions(state: WerewolfState, side: Side): string[] {
     if (state.phase === 'finished') return [];
+
+    if (state.phase === 'night_guard') {
+      const actions: string[] = ['PASS'];
+      for (const s of state.activeSides) {
+        if (state.alive[s] && s !== (state.lastGuardTarget ?? null)) {
+          actions.push(`GUARD:${SEAT_NUM[s]}`);
+        }
+      }
+      return actions;
+    }
 
     if (state.phase === 'night_wolf') {
       const nonWolves = state.activeSides.filter(
@@ -549,6 +761,16 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       return actions;
     }
 
+    if (state.phase === 'hunter_shot') {
+      const actions: string[] = ['PASS'];
+      for (const s of state.activeSides) {
+        if (state.alive[s] && s !== side) {
+          actions.push(`SHOOT:${SEAT_NUM[s]}`);
+        }
+      }
+      return actions;
+    }
+
     if (state.phase === 'day_speech' || state.phase === 'last_words') {
       return ['SPEAK'];
     }
@@ -572,6 +794,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     const isWolf = myRole === 'werewolf';
     const isSeer = myRole === 'seer';
     const isWitch = myRole === 'witch';
+    const isGuard = myRole === 'guard';
 
     const sanitizedRoles = {} as Record<Side, PublicRoleView>;
     for (const s of state.activeSides) {
@@ -594,6 +817,8 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       wolfChat: isWolf ? state.wolfChat.map((w) => ({ ...w })) : [],
       pendingWolfTarget: canSeeWolfTarget ? state.pendingWolfTarget : null,
       pendingPoisonTarget: isWitch ? state.pendingPoisonTarget : null,
+      pendingGuardTarget: isGuard ? state.pendingGuardTarget ?? null : null,
+      lastGuardTarget: isGuard ? state.lastGuardTarget ?? null : null,
       witchAntidote: isWitch ? state.witchAntidote : null,
       witchPoison: isWitch ? state.witchPoison : null,
       savedTonight: isWitch ? state.savedTonight : false,
@@ -665,11 +890,13 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       return 'SAVE';
     }
 
-    // Targeted actions: KILL:N, CHECK:N, POISON:N, VOTE:N
+    // Targeted actions: GUARD:N, KILL:N, CHECK:N, POISON:N, SHOOT:N, VOTE:N
     const targetSide = parseSeatFromRaw(trimmed);
     if (targetSide) {
       const targetNum = SEAT_NUM[targetSide];
       const prefixes: { match: boolean; prefix: string }[] = [
+        { match: upper.includes('GUARD') || trimmed.includes('守') || trimmed.includes('护'), prefix: 'GUARD' },
+        { match: upper.includes('SHOOT') || trimmed.includes('枪') || trimmed.includes('带走'), prefix: 'SHOOT' },
         { match: upper.includes('POISON') || trimmed.includes('毒'), prefix: 'POISON' },
         { match: upper.includes('KILL') || trimmed.includes('刀') || trimmed.includes('杀'), prefix: 'KILL' },
         { match: upper.includes('CHECK') || upper.includes('SEER') || trimmed.includes('查') || trimmed.includes('验'), prefix: 'CHECK' },
@@ -697,13 +924,19 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     const isWolf = myRole === 'werewolf';
     const isSeer = myRole === 'seer';
     const isWitch = myRole === 'witch';
+    const isHunter = myRole === 'hunter';
+    const isGuard = myRole === 'guard';
+    const tierMeta = describeWerewolfTier(state.activeSides.length);
+    const totalWolves = state.activeSides.length >= 12 ? 4 : state.activeSides.length >= 9 ? 3 : 2;
 
     const seatSummary = state.activeSides
       .map((s) => {
         const num = SEAT_NUM[s];
+        const dCause = state.deathInfo[s]?.cause;
+        const causeLabel = dCause === 'vote' ? '公投' : dCause === 'hunter' ? '被猎人带走' : '夜倒';
         const status = state.alive[s]
           ? '存活'
-          : `已出局(第${state.deathInfo[s]?.day ?? '?'}天${state.deathInfo[s]?.cause === 'vote' ? '公投' : '夜倒'})`;
+          : `已出局(第${state.deathInfo[s]?.day ?? '?'}天${causeLabel})`;
         const tags: string[] = [];
         if (s === side) tags.push(`你自己·${ROLE_LABEL_CN[myRole]}`);
         else if (isWolf && state.roles[s] === 'werewolf') tags.push('狼队友');
@@ -718,9 +951,12 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         .filter((s) => s !== side && state.roles[s] === 'werewolf')
         .map((s) => `${seatTag(s, state.seatNames)}(${state.alive[s] ? '存活' : '已出局'})`);
       privateLines.push(`【狼队机密】你的狼队友：${teammates.join('、') || '无'}`);
+      privateLines.push(
+        `【狼队战术提示】切忌全员缩在村民坑里被真预言家单边带队！可以安排一名狼人悍跳预言家发假金水或假查杀搅浑水，其余狼队友灵活倒钩或冲票。`,
+      );
       if (state.wolfChat.length > 0) {
         const recentWolf = state.wolfChat
-          .slice(-4)
+          .slice(-6)
           .map((w) => `  第${w.day}夜 ${w.senderNum}号提议刀${w.targetNum}号：${w.text}`)
           .join('\n');
         privateLines.push(`【狼队夜间密聊】\n${recentWolf}`);
@@ -754,12 +990,23 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
           privateLines.push('【今晚刀口情报】今晚无人被刀。');
         }
       }
+    } else if (isHunter) {
+      privateLines.push(
+        '【猎人技能】你被狼人刀杀或白天公投放逐时可发动技能开枪带走一名存活玩家（SHOOT:N 或 PASS）；但若被女巫毒杀则无法开枪！白天请保护好身份，别被狼人抗推或盲毒。',
+      );
+    } else if (isGuard) {
+      const lastG = state.lastGuardTarget ? seatTag(state.lastGuardTarget, state.seatNames) : '无';
+      privateLines.push(
+        `【守卫技能】每晚可守护一名存活玩家（可自守，但不可连续两晚守同一人）以抵挡当晚狼刀。上一晚守护目标：${lastG}。`,
+      );
     } else {
-      privateLines.push('【村民提示】你没有夜间技能，请仔细听取白天发言、对比预言家与女巫信息，找出 2 匹隐藏的狼人！');
+      privateLines.push(
+        `【村民提示】你没有夜间技能，请仔细听取白天发言、对比神职视角与投票站边，找出隐藏的 ${totalWolves} 匹狼人！`,
+      );
     }
 
     const recentPublic = state.publicLog
-      .slice(-14)
+      .slice(-18)
       .map((l) => {
         const who = l.speakerNum ? `${l.speakerNum}号${l.speakerName ? `(${l.speakerName})` : ''}` : '系统';
         const tag = l.kind === 'last_words' ? '[遗言]' : l.kind === 'speech' ? '[发言]' : l.kind === 'vote' ? '[投票]' : '[公告]';
@@ -779,7 +1026,10 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       .join('\n');
 
     let phaseDirective = '';
-    if (state.phase === 'night_wolf') {
+    if (state.phase === 'night_guard') {
+      phaseDirective =
+        '当前是【守卫夜间守护】：从 legalActions 中选一个 GUARD:N（如 "GUARD:3"）守护关键好人或自守，或选 PASS 空守（不可连续两晚守同一人）。';
+    } else if (state.phase === 'night_wolf') {
       phaseDirective =
         '当前是【狼人夜间行动】：从 legalActions 中选一个 KILL:N（如 "KILL:3"），在 taunt 中写一句仅狼队友可见的密谋短句（不会泄露给好人）。';
     } else if (state.phase === 'night_seer') {
@@ -788,20 +1038,23 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     } else if (state.phase === 'night_witch') {
       phaseDirective =
         '当前是【女巫用药】：从 legalActions 中选 SAVE（救今晚被刀者）、POISON:N（毒杀疑似狼人）或 PASS（保留药水）。';
+    } else if (state.phase === 'hunter_shot') {
+      phaseDirective =
+        '当前是【猎人开枪时刻】：你已亮出猎人底牌！从 legalActions 中选 SHOOT:N 开枪带走你最怀疑的狼人，或选 PASS 压枪不开；可在 taunt 中喊出你的开枪宣言！';
     } else if (state.phase === 'last_words') {
       phaseDirective =
-        '当前是【遗言阶段】：action 填 "SPEAK"，务必在 taunt 中发表你的公开遗言（30-120字中文，亮明观点、留警徽流或指认狼坑！）。';
+        '当前是【遗言阶段】：action 填 "SPEAK"，务必在 taunt 中发表你的公开遗言（30-140字中文，亮明观点、留信息或指认狼坑！）。';
     } else if (state.phase === 'day_speech') {
       phaseDirective =
-        '当前是【白天轮流发言】：action 填 "SPEAK"，务必在 taunt 中发表你的公开推理发言（30-120字中文；好人盘逻辑找狼，狼人可悍跳或倒钩伪装，切勿在 taunt 中自爆狼身份！）。';
+        '当前是【白天轮流发言】：action 填 "SPEAK"，务必在 taunt 中发表你的公开推理发言（30-140字中文；好人盘逻辑找狼，狼人可悍跳预言家或倒钩伪装，切勿在 taunt 中自爆狼身份！）。';
     } else if (state.phase === 'day_vote') {
       phaseDirective =
         '当前是【白天公投放逐】：从 legalActions 中选 VOTE:N 放逐最怀疑的狼人，或选 ABSTAIN 弃票；taunt 可附一句拉票/投票理由。';
     }
 
     return [
-      `=== 像素狼人杀（6人经典局：2狼人 + 1预言家 + 1女巫 + 2村民） ===`,
-      `胜负规则：全部狼人出局 => 好人胜；存活狼人 >= 存活好人 => 狼人胜。`,
+      `=== 像素狼人杀（${tierMeta.title}：${tierMeta.rolesSummary}） ===`,
+      `胜负规则：${tierMeta.winRuleText}`,
       `当前进度：第 ${state.day} 天 | 阶段：${PHASE_LABEL_CN[state.phase]} | 你的座位：${myNum}号 | 你的真实身份：【${ROLE_LABEL_CN[myRole]}】`,
       `场上座位状态：\n${seatSummary}`,
       ...privateLines,
@@ -831,6 +1084,43 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     const events: GameEvent[] = [];
     const actorTag = seatTag(side, next.seatNames);
     const actorNum = SEAT_NUM[side];
+
+    // 0. Night: Guard (12-player mode)
+    if (next.phase === 'night_guard') {
+      const upper = rawAction.trim().toUpperCase();
+      let guarded: Side | null = null;
+      if (upper.startsWith('GUARD:')) {
+        const targetSide = parseSeatFromRaw(upper);
+        if (targetSide && next.alive[targetSide] && targetSide !== (next.lastGuardTarget ?? null)) {
+          guarded = targetSide;
+        }
+      }
+      next.pendingGuardTarget = guarded;
+      next.nightActionLog.push({
+        day: next.day,
+        actorSide: side,
+        actorNum,
+        role: 'guard',
+        action: guarded ? `GUARD:${SEAT_NUM[guarded]}` : 'PASS',
+        summary: guarded
+          ? `守卫 ${actorTag} 守护 ${seatTag(guarded, next.seatNames)}`
+          : `守卫 ${actorTag} 本夜空守`,
+      });
+      events.push({
+        type: 'werewolf_night_action',
+        side,
+        payload: { role: 'guard', targetNum: guarded ? SEAT_NUM[guarded] : 0 },
+      });
+
+      const res = advanceAfterGuard(next, events);
+      return {
+        nextState: next,
+        winner: res.winner,
+        winnerSides: res.winnerSides,
+        winReason: res.winReason,
+        events,
+      };
+    }
 
     // 1. Night: Werewolves
     if (next.phase === 'night_wolf') {
@@ -953,6 +1243,80 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         winReason: res.winReason,
         events,
       };
+    }
+
+    // 3.5 Hunter Parting Shot (9p & 12p modes)
+    if (next.phase === 'hunter_shot') {
+      const upper = rawAction.trim().toUpperCase();
+      const after = next.hunterPendingAfter ?? 'dawn';
+      const shooter = next.hunterShooter ?? side;
+      let shotTarget: Side | null = null;
+      if (upper.startsWith('SHOOT:')) {
+        const cand = parseSeatFromRaw(upper);
+        if (cand && cand !== side && next.alive[cand]) {
+          shotTarget = cand;
+        }
+      }
+
+      if (shotTarget) {
+        next.alive[shotTarget] = false;
+        next.deathInfo[shotTarget] = { day: next.day, cause: 'hunter' };
+        const shotMsg = `猎人 ${actorTag} 亮牌开枪，一枪带走了 ${seatTag(shotTarget, next.seatNames)}！`;
+        appendLog(next, {
+          day: next.day,
+          phase: 'hunter_shot',
+          kind: 'system',
+          text: shotMsg,
+        });
+        next.lastHeadline = shotMsg;
+        events.push({
+          type: 'werewolf_death',
+          side: shotTarget,
+          payload: { day: next.day, cause: 'hunter', shooterNum: actorNum, targetNum: SEAT_NUM[shotTarget] },
+        });
+      } else {
+        const passMsg = `猎人 ${actorTag} 亮牌选择压枪，未带走任何人。`;
+        appendLog(next, {
+          day: next.day,
+          phase: 'hunter_shot',
+          kind: 'system',
+          text: passMsg,
+        });
+        next.lastHeadline = passMsg;
+      }
+
+      next.hunterPendingAfter = null;
+      next.hunterShooter = null;
+
+      if (after === 'dawn') {
+        const res = continueDawnAfterDeaths(next);
+        return {
+          nextState: next,
+          winner: res.winner,
+          winnerSides: res.winnerSides,
+          winReason: res.winReason,
+          events,
+        };
+      }
+
+      // after === 'vote_exile'
+      const win = checkWinner(next);
+      if (win) {
+        const res = finalizeWin(next, win);
+        return {
+          nextState: next,
+          winner: res.winner,
+          winnerSides: res.winnerSides,
+          winReason: res.winReason,
+          events,
+        };
+      }
+      next.phase = 'last_words';
+      next.lastWordsSource = 'vote';
+      next.pendingQueue = [shooter];
+      next.activeSide = shooter;
+      next.lastHeadline = `请被放逐的猎人 ${seatTag(shooter, next.seatNames)} 发表遗言`;
+      return { nextState: next, winner: null, events };
     }
 
     // 4. Last Words
@@ -1107,24 +1471,25 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
           payload: { day: next.day, seatNum: SEAT_NUM[exiled], votes: maxVotes },
         });
 
+        // If exiled player is Hunter (voted out, not poisoned), let Hunter decide to shoot BEFORE finalizing win
+        if (next.roles[exiled] === 'hunter' && getAliveSides(next).length > 0) {
+          next.phase = 'hunter_shot';
+          next.hunterPendingAfter = 'vote_exile';
+          next.hunterShooter = exiled;
+          next.pendingQueue = [exiled];
+          next.activeSide = exiled;
+          next.lastHeadline = `猎人 ${seatTag(exiled, next.seatNames)} 被放逐亮牌，可决定是否开枪带走一名玩家！`;
+          return { nextState: next, winner: null, events };
+        }
+
         const win = checkWinner(next);
         if (win) {
-          next.phase = 'finished';
-          next.pendingQueue = [];
-          next.winnerCamp = win.camp;
-          next.winnerSides = win.winnerSides;
-          next.lastHeadline = win.reason;
-          appendLog(next, {
-            day: next.day,
-            phase: 'finished',
-            kind: 'system',
-            text: win.reason,
-          });
+          const res = finalizeWin(next, win);
           return {
             nextState: next,
-            winner: win.winnerSides[0] ?? 'red',
-            winnerSides: win.winnerSides,
-            winReason: win.reason,
+            winner: res.winner,
+            winnerSides: res.winnerSides,
+            winReason: res.winReason,
             events,
           };
         }
@@ -1160,6 +1525,34 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     const myNum = SEAT_NUM[side];
     if (legal.length === 0) {
       return { action: 'PASS', thought: '无合法动作', taunt: '跳过。' };
+    }
+
+    if (state.phase === 'night_guard') {
+      const guardOpts = legal.filter((a) => a.startsWith('GUARD:'));
+      if (guardOpts.length > 0) {
+        const pick = guardOpts[Math.floor(Math.random() * guardOpts.length)];
+        const num = pick.split(':')[1];
+        return {
+          action: pick,
+          thought: `守护 ${num}号 防范今晚狼刀`,
+          taunt: `今晚守护 ${num}号。`,
+        };
+      }
+      return { action: 'PASS', thought: '今晚空守', taunt: '今晚空守。' };
+    }
+
+    if (state.phase === 'hunter_shot') {
+      const shootOpts = legal.filter((a) => a.startsWith('SHOOT:'));
+      if (shootOpts.length > 0) {
+        const pick = shootOpts[Math.floor(Math.random() * shootOpts.length)];
+        const num = pick.split(':')[1];
+        return {
+          action: pick,
+          thought: `猎人发动技能带走怀疑对象 ${num}号`,
+          taunt: `我是猎人！临走前带走 ${num}号！`,
+        };
+      }
+      return { action: 'PASS', thought: '局势不明先压枪', taunt: '我是猎人，这把选择压枪。' };
     }
 
     if (state.phase === 'night_wolf') {
@@ -1242,6 +1635,20 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
           : `我先藏一下身份听大家发言，目前场面信息还不够，看投票站边再决定。`;
         return { action: 'SPEAK', thought: '女巫稳健控场', taunt: speech };
       }
+      if (role === 'hunter') {
+        return {
+          action: 'SPEAK',
+          thought: '猎人稳健隐藏枪口威慑狼队',
+          taunt: '我先听清场上站边再说话，别乱抗推好人，推错了后果自负！',
+        };
+      }
+      if (role === 'guard') {
+        return {
+          action: 'SPEAK',
+          thought: '守卫低调藏身份观察刀口',
+          taunt: '我是一张好人牌，目前在观察预言家和女巫视角，请大家多盘逻辑。',
+        };
+      }
       if (role === 'werewolf') {
         const targets = state.activeSides.filter((s) => state.alive[s] && state.roles[s] !== 'werewolf');
         const scapegoat = targets[0] ? SEAT_NUM[targets[0]] : 1;
@@ -1292,7 +1699,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       // Good players follow any Seer wolf-call in today's public log
       const todaySpeeches = state.publicLog.filter((l) => l.day === state.day && l.kind === 'speech');
       for (const sp of todaySpeeches) {
-        const m = sp.text.match(/查杀[^0-9]*([1-6])号/);
+        const m = sp.text.match(/查杀[^0-9]*(1[0-2]|[1-9])号/);
         if (m) {
           const cand = `VOTE:${m[1]}`;
           if (legal.includes(cand)) {

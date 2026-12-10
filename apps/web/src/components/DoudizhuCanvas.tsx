@@ -23,6 +23,12 @@ const SIDE_THEME: Record<Side, { label: string; main: string; light: string; dar
   yellow: { label: '黄方', main: '#c9971c', light: '#fce79c', dark: '#6b5211', bg: '#3b3012' },
   purple: { label: '紫方', main: '#7b4fa8', light: '#d6b8f5', dark: '#422661', bg: '#28183b' },
   orange: { label: '橙方', main: '#d46c2b', light: '#f7c49e', dark: '#733410', bg: '#3d1e0c' },
+  cyan: { label: '青方', main: '#1e8a9c', light: '#b2e8f0', dark: '#124f59', bg: '#112e36' },
+  pink: { label: '粉方', main: '#c44d86', light: '#f5bdd9', dark: '#6e2348', bg: '#3d152a' },
+  teal: { label: '碧方', main: '#258a6d', light: '#b2ebd9', dark: '#145240', bg: '#103028' },
+  indigo: { label: '靛方', main: '#4d58b5', light: '#c3c8f5', dark: '#272d66', bg: '#171b3d' },
+  lime: { label: '翠方', main: '#6c9c24', light: '#d5edaa', dark: '#3d5911', bg: '#22330a' },
+  amber: { label: '琥方', main: '#b87414', light: '#f5d6a4', dark: '#663f08', bg: '#3b2507' },
 };
 
 function drawPixelSuit(

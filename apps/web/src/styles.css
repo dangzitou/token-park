@@ -602,6 +602,35 @@ canvas {
   gap: 5px;
 }
 
+.werewolf-seats-grid.tier-9 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.werewolf-seats-grid.tier-9 .ww-seat-chip {
+  padding: 2px 5px;
+  font-size: 10px;
+}
+
+.werewolf-seats-grid.tier-12 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.werewolf-seats-grid.tier-12 .ww-seat-chip {
+  padding: 2px 5px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+.ww-tier-tag {
+  color: #243628;
+  background: #e9f2e1;
+  border: 1px solid #8ea688;
+  padding: 1px 5px;
+  font-size: 10px;
+}
+
 .ww-seat-chip {
   display: flex;
   align-items: center;
@@ -638,6 +667,12 @@ canvas {
 .ww-seat-chip.yellow .ww-seat-num { background: #c9971c; }
 .ww-seat-chip.purple .ww-seat-num { background: #7b4fa8; }
 .ww-seat-chip.orange .ww-seat-num { background: #d46c2b; }
+.ww-seat-chip.cyan .ww-seat-num { background: #1e8a9c; }
+.ww-seat-chip.pink .ww-seat-num { background: #c44d86; }
+.ww-seat-chip.teal .ww-seat-num { background: #258a6d; }
+.ww-seat-chip.indigo .ww-seat-num { background: #4d58b5; }
+.ww-seat-chip.lime .ww-seat-num { background: #6c9c24; }
+.ww-seat-chip.amber .ww-seat-num { background: #b87414; }
 
 .ww-seat-name {
   overflow: hidden;
@@ -1144,6 +1179,36 @@ canvas {
 .fighter-chat-item.side-orange {
   border-left-color: #d1682a;
   background: #fff6f0;
+}
+
+.fighter-chat-item.side-cyan {
+  border-left-color: #1e8a9c;
+  background: #eef9fb;
+}
+
+.fighter-chat-item.side-pink {
+  border-left-color: #c44d86;
+  background: #fef2f8;
+}
+
+.fighter-chat-item.side-teal {
+  border-left-color: #258a6d;
+  background: #eef9f5;
+}
+
+.fighter-chat-item.side-indigo {
+  border-left-color: #4d58b5;
+  background: #f2f4fe;
+}
+
+.fighter-chat-item.side-lime {
+  border-left-color: #6c9c24;
+  background: #f6fbec;
+}
+
+.fighter-chat-item.side-amber {
+  border-left-color: #b87414;
+  background: #fdf6ea;
 }
 
 .fighter-chat-head {
@@ -2933,6 +2998,30 @@ canvas {
 
 .replay-dialogue-item.side-orange {
   border-left-color: #d1682a;
+}
+
+.replay-dialogue-item.side-cyan {
+  border-left-color: #1e8a9c;
+}
+
+.replay-dialogue-item.side-pink {
+  border-left-color: #c44d86;
+}
+
+.replay-dialogue-item.side-teal {
+  border-left-color: #258a6d;
+}
+
+.replay-dialogue-item.side-indigo {
+  border-left-color: #4d58b5;
+}
+
+.replay-dialogue-item.side-lime {
+  border-left-color: #6c9c24;
+}
+
+.replay-dialogue-item.side-amber {
+  border-left-color: #b87414;
 }
 
 .replay-dialogue-item:hover {

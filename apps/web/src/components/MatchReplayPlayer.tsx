@@ -8,14 +8,15 @@ import {
   type WerewolfState,
   type XiangqiState,
 } from '@token-park/games';
-import type {
-  GameEvent,
-  MatchRecord,
-  MatchReplay,
-  PlayerSlot,
-  ReplayFrameEntry,
-  Side,
-  StepActionMeta,
+import {
+  ALL_SIDES,
+  type GameEvent,
+  type MatchRecord,
+  type MatchReplay,
+  type PlayerSlot,
+  type ReplayFrameEntry,
+  type Side,
+  type StepActionMeta,
 } from '@token-park/shared';
 import { GomokuCanvas } from './GomokuCanvas';
 import { XiangqiCanvas } from './XiangqiCanvas';
@@ -57,8 +58,7 @@ function setCachedReplay(matchId: string, val: MatchReplay | null): void {
 
 function sideLabel(side: Side, gameId: string): string {
   if (gameId === 'werewolf') {
-    const order: Side[] = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
-    const idx = order.indexOf(side);
+    const idx = ALL_SIDES.indexOf(side);
     if (idx >= 0) return `${idx + 1}号`;
   }
   const map: Record<Side, string> = {
@@ -68,6 +68,12 @@ function sideLabel(side: Side, gameId: string): string {
     yellow: '黄方',
     purple: '紫方',
     orange: '橙方',
+    cyan: '青方',
+    pink: '粉方',
+    teal: '碧方',
+    indigo: '靛方',
+    lime: '翠方',
+    amber: '琥方',
   };
   return map[side] ?? side;
 }
@@ -139,6 +145,7 @@ function computeTimeline(replay: MatchReplay): ComputedTimeline {
 function isWerewolfSecretAction(action: string): boolean {
   const up = action.trim().toUpperCase();
   return (
+    up.startsWith('GUARD:') ||
     up.startsWith('KILL:') ||
     up.startsWith('CHECK:') ||
     up.startsWith('POISON:') ||

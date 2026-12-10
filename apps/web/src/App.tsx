@@ -542,10 +542,20 @@ export const App: React.FC = () => {
   const seatedCount = (a: ArenaSnapshot) =>
     Object.values(getArenaSlots(a)).filter((s): s is PlayerSlot => Boolean(s)).length;
 
+  const getArenaTableSize = (a: ArenaSnapshot): number => {
+    if (a.tableSize && a.tableSize > 0) return a.tableSize;
+    if (a.gameId === 'werewolf') {
+      const boardSides = (a.boardState as { activeSides?: Side[] } | null)?.activeSides;
+      if (Array.isArray(boardSides) && boardSides.length > 0) return boardSides.length;
+      return a.minPlayers ?? 6;
+    }
+    return a.maxPlayers;
+  };
+
   const phaseLabel = (a: ArenaSnapshot) => {
     if (a.phase === 'playing') {
       if (a.gameId === 'doudizhu') return '斗地主中';
-      if (a.gameId === 'werewolf') return '狼人杀中';
+      if (a.gameId === 'werewolf') return `${getArenaTableSize(a)}人狼人杀`;
       return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
     }
     if (a.phase === 'settling') return '结算中';
@@ -1045,11 +1055,11 @@ export const App: React.FC = () => {
                           {a.maxPlayers > 3 ? (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', color: '#485e4c', fontWeight: 700, fontSize: 11 }}>
                               {seatedCount(a) === 0 ? (
-                                <span>6人经典局（2狼·1预·1巫·2民）· 点击围观/参战</span>
+                                <span>6/9/12人自由扩容（满9升预女猎·满12升预女猎守）</span>
                               ) : (
                                 <>
-                                  <span>{seatedCount(a)}/{a.maxPlayers} 已落座：</span>
-                                  {ALL_SIDES.slice(0, a.maxPlayers)
+                                  <span>{seatedCount(a)}/{getArenaTableSize(a)} 已落座：</span>
+                                  {ALL_SIDES.slice(0, getArenaTableSize(a))
                                     .map((s) => getArenaSlots(a)[s])
                                     .filter((sl): sl is PlayerSlot => Boolean(sl))
                                     .slice(0, 4)
@@ -1180,11 +1190,19 @@ export const App: React.FC = () => {
 
           {isArenaView && activeArena && (
             <>
-              {activeArena.maxPlayers > 3 ? (
+              {activeArena.maxPlayers > 3 ? (() => {
+                const wwTableSize = getArenaTableSize(activeArena);
+                const tierBadge =
+                  wwTableSize >= 12
+                    ? '12人标准大局（预女猎守·屠边）'
+                    : wwTableSize >= 9
+                      ? '9人标准局（预女猎·屠边）'
+                      : '6人经典局（满9/12人自动升级）';
+                return (
                 <>
                 <div className="werewolf-roster-bar">
-                  <div className="werewolf-seats-grid">
-                    {ALL_SIDES.slice(0, activeArena.maxPlayers).map((s, idx) => {
+                  <div className={`werewolf-seats-grid tier-${wwTableSize}`}>
+                    {ALL_SIDES.slice(0, wwTableSize).map((s, idx) => {
                       const sl = getArenaSlots(activeArena)[s];
                       const isTurn =
                         activeArena.phase === 'playing' &&
@@ -1219,7 +1237,7 @@ export const App: React.FC = () => {
                     <span>
                       {activeArena.phase === 'playing' && activeArena.turnDeadline
                         ? `R${activeArena.turn} · ${Math.max(0, Math.ceil((activeArena.turnDeadline - nowMs) / 1000))}s`
-                        : `${seatedCount(activeArena)}/${activeArena.maxPlayers}`}
+                        : `${seatedCount(activeArena)}/${wwTableSize}`}
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       <IconClock size={10} />
@@ -1234,6 +1252,8 @@ export const App: React.FC = () => {
                 {activeArena.gameId === 'werewolf' && (
                   <div className="ww-pov-bar">
                     <span className="ww-pov-hint">
+                      <strong className="ww-tier-tag">{tierBadge}</strong>
+                      {' · '}
                       {werewolfBlindView
                         ? '闭眼推理中：已隐藏底牌、狼队密聊、验人结果与内心思考（终局自动亮牌）'
                         : '上帝视角：实时公开全部身份底牌、狼队密聊与选手内心推理'}
@@ -1257,7 +1277,8 @@ export const App: React.FC = () => {
                   </div>
                 )}
                 </>
-              ) : (
+                );
+              })() : (
               <div className="versus-bar">
                 {activeArena.red ? (
                   <div

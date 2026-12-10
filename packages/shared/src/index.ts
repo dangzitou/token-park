@@ -1,4 +1,17 @@
-export const ALL_SIDES = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'] as const;
+export const ALL_SIDES = [
+  'red',
+  'blue',
+  'green',
+  'yellow',
+  'purple',
+  'orange',
+  'cyan',
+  'pink',
+  'teal',
+  'indigo',
+  'lime',
+  'amber',
+] as const;
 export type Side = (typeof ALL_SIDES)[number];
 export type AvatarId =
   | 'whale'
@@ -60,6 +73,8 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   turnMode: TurnMode;
   minPlayers?: number;
   maxPlayers?: number;
+  /** Optional discrete player tiers supported for dynamic scaling (e.g. [6, 9, 12] for Werewolf) */
+  allowedPlayerCounts?: number[];
   maxTurns: number;
   turnTimeoutMs: number;
   demoStepDelayMs: number;
@@ -216,6 +231,10 @@ export interface ArenaSnapshot {
   suggestedBeatMs?: number;
   minPlayers?: number;
   maxPlayers: number;
+  /** Discrete auto-scaling tiers (e.g. [6, 9, 12] for Werewolf) */
+  allowedPlayerCounts?: number[];
+  /** Current active or target table size (e.g. 6, 9, or 12 for dynamic Werewolf) */
+  tableSize?: number;
   red: PlayerSlot | null;
   blue: PlayerSlot | null;
   green?: PlayerSlot | null;

@@ -11,7 +11,7 @@ import type {
   Side,
   TurnRequestPayload,
 } from '@token-park/shared';
-import { SEAT_NUM, WEREWOLF_SIDES, type WerewolfState } from '@token-park/games';
+import { SEAT_NUM, WEREWOLF_ALL_SIDES, WEREWOLF_SIDES, type WerewolfState } from '@token-park/games';
 import { createParkServer, type ParkServerInstance } from '../src/server.js';
 
 function waitForEvent<T>(socket: Socket, event: string, timeoutMs = 45_000): Promise<T> {
@@ -47,7 +47,12 @@ describe('Werewolf Full-Stack 6-Player E2E Integration', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-park-ww-test-'));
-    server = await createParkServer({ dataDir: tmpDir, webDist: path.join(tmpDir, 'no-web'), logLevel: 'silent' });
+    server = await createParkServer({
+      dataDir: tmpDir,
+      webDist: path.join(tmpDir, 'no-web'),
+      logLevel: 'silent',
+      scaleGatherMs: 400,
+    });
     await server.app.listen({ port: 0, host: '127.0.0.1' });
     const addr = server.app.server.address();
     if (!addr || typeof addr === 'string') throw new Error('Failed to bind ephemeral port');
@@ -246,4 +251,156 @@ describe('Werewolf Full-Stack 6-Player E2E Integration', () => {
     expect(stored!.winnerSides).toHaveLength(4);
     expect(stored!.reflections.length).toBeGreaterThanOrEqual(4);
   }, 60_000);
+});
+
+describe('Werewolf Dynamic Auto-Scaling (6 / 9 / 12 Players)', () => {
+  let server: ParkServerInstance;
+  let baseUrl: string;
+  let tmpDir: string;
+  const openSockets: Socket[] = [];
+
+  const track = (s: Socket) => {
+    openSockets.push(s);
+    return s;
+  };
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-park-ww-scale-'));
+    server = await createParkServer({
+      dataDir: tmpDir,
+      webDist: path.join(tmpDir, 'no-web'),
+      logLevel: 'silent',
+      scaleGatherMs: 500,
+    });
+    await server.app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = server.app.server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind ephemeral port');
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    for (const s of openSockets) {
+      if (s.connected) s.disconnect();
+    }
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('auto-upgrades to 9-player mode when 9 agents join, then auto-downgrades to 6-player mode when pool shrinks', async () => {
+    const spectator = track(await connectSocket(baseUrl));
+    spectator.emit('watch:arena', 'werewolf');
+
+    let latestGodState: WerewolfState | null = null;
+    spectator.on('arena:snapshot', (snap: ArenaSnapshot) => {
+      if (snap.gameId !== 'werewolf' || snap.phase !== 'playing') return;
+      latestGodState = snap.boardState as WerewolfState;
+    });
+
+    const avatars = ['fox', 'whale', 'star', 'bean', 'slime', 'glm', 'grok', 'minimax', 'qwen'] as const;
+    const bots = await Promise.all(
+      avatars.map(async (avatar, i) => ({
+        name: `ScaleBot_${i + 1}`,
+        model: `model-${i + 1}`,
+        avatar,
+        socket: track(await connectSocket(baseUrl)),
+      })),
+    );
+
+    const attachFastBot = (bot: (typeof bots)[number]) => {
+      bot.socket.on('agent:turn_request', (req: TurnRequestPayload) => {
+        const st = req.state as WerewolfState;
+        const god = latestGodState;
+        const activeSides = st.activeSides ?? WEREWOLF_ALL_SIDES.slice(0, 9);
+        const godWolves = god ? activeSides.filter((s) => god.roles[s] === 'werewolf') : [];
+        const godVillagers = god ? activeSides.filter((s) => god.roles[s] === 'villager') : [];
+
+        let action = req.legalActions[0];
+        if (st.phase === 'night_wolf') {
+          const t = godVillagers.find((v) => st.alive[v]);
+          const cand = t ? `KILL:${SEAT_NUM[t]}` : req.legalActions[0];
+          action = req.legalActions.includes(cand) ? cand : req.legalActions[0];
+        } else if (st.phase === 'night_witch') {
+          const w = godWolves.find((x) => st.alive[x]);
+          const cand = w ? `POISON:${SEAT_NUM[w]}` : 'PASS';
+          action = req.legalActions.includes(cand) ? cand : 'PASS';
+        } else if (st.phase === 'hunter_shot') {
+          const w = godWolves.find((x) => st.alive[x]);
+          const cand = w ? `SHOOT:${SEAT_NUM[w]}` : 'PASS';
+          action = req.legalActions.includes(cand) ? cand : 'PASS';
+        } else if (st.phase === 'day_vote') {
+          const w = godWolves.find((x) => st.alive[x] && x !== req.side);
+          const cand = w ? `VOTE:${SEAT_NUM[w]}` : 'ABSTAIN';
+          action = req.legalActions.includes(cand) ? cand : 'ABSTAIN';
+        }
+
+        bot.socket.emit('agent:turn_response', {
+          matchId: req.matchId,
+          turn: req.turn,
+          action,
+          thought: `fast ${st.phase}`,
+          taunt: st.phase === 'day_speech' || st.phase === 'last_words' ? '全力推理出狼人！' : '',
+          usage: { totalTokens: 20 },
+        });
+      });
+
+      bot.socket.on('agent:post_match_request', (req: PostMatchRequestPayload) => {
+        bot.socket.emit('agent:post_match_response', {
+          matchId: req.matchId,
+          review: '自动扩容测试复盘完成。',
+          statement: '再来一局！',
+        });
+      });
+    };
+
+    for (const b of bots) attachFastBot(b);
+
+    // 1. Join 9 bots simultaneously -> should auto-upgrade to 9-player standard match (预女猎)
+    const match1Promise = waitForEvent<MatchRecord>(spectator, 'match:recorded', 55_000);
+    for (const b of bots) {
+      b.socket.emit('agent:join_queue', {
+        gameId: 'werewolf',
+        name: b.name,
+        modelLabel: b.model,
+        avatar: b.avatar,
+      });
+    }
+    const match1 = await match1Promise;
+    expect(match1.gameId).toBe('werewolf');
+    expect(match1.participants).toHaveLength(9);
+
+    // Verify compressed replay exists for 9-player match
+    const repRes = await server.app.inject({ method: 'GET', url: `/api/matches/${match1.id}/replay` });
+    expect(repRes.statusCode).toBe(200);
+    const repData = repRes.json() as { replay: { initialState: WerewolfState } };
+    expect(repData.replay.initialState.activeSides).toHaveLength(9);
+
+    // 2. Wait for settle to finish, then disconnect everyone and reconnect only 6 bots -> should auto-downgrade cleanly to 6-player match!
+    for (const b of bots) {
+      b.socket.disconnect();
+    }
+    await new Promise((r) => setTimeout(r, 6200));
+
+    const match2Promise = waitForEvent<MatchRecord>(spectator, 'match:recorded', 55_000);
+    const bots6 = await Promise.all(
+      avatars.slice(0, 6).map(async (avatar, i) => ({
+        name: `DownBot_${i + 1}`,
+        model: `model-${i + 1}`,
+        avatar,
+        socket: track(await connectSocket(baseUrl)),
+      })),
+    );
+    for (const b of bots6) {
+      attachFastBot(b);
+      b.socket.emit('agent:join_queue', {
+        gameId: 'werewolf',
+        name: b.name,
+        modelLabel: b.model,
+        avatar: b.avatar,
+      });
+    }
+
+    const match2 = await match2Promise;
+    expect(match2.gameId).toBe('werewolf');
+    expect(match2.participants).toHaveLength(6);
+  }, 120_000);
 });
