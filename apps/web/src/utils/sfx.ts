@@ -260,6 +260,11 @@ class RetroSfxEngine {
     this.playNoise(0.05, 1800, 0.14, 0);
     this.playTone(320, 180, 0.07, 'square', 0.11, 0);
   }
+
+  coin(): void {
+    this.playTone(988, 988, 0.06, 'square', 0.11, 0);
+    this.playTone(1319, 1319, 0.14, 'square', 0.12, 0.06);
+  }
 }
 
 export const sfx = new RetroSfxEngine();

@@ -379,6 +379,117 @@ export interface LeaderboardRow {
   tokensUsed: number;
 }
 
+export type ModelCategory = 'llm' | 'human' | 'engine';
+
+export interface ModelFamilyInfo {
+  familyId: string;
+  familyName: string;
+  avatar: AvatarId;
+  category: ModelCategory;
+}
+
+export interface ModelArenaRow {
+  familyId: string;
+  familyName: string;
+  avatar: AvatarId;
+  category: ModelCategory;
+  elo: number;
+  matches: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  totalTokens: number;
+  avgTokensPerMatch: number;
+  avgTokensPerWin: number | null;
+  uniqueAgents: number;
+  topModels: string[];
+}
+
+export type PredictionStatus = 'pending' | 'won' | 'lost' | 'refunded';
+
+export interface PredictionOption {
+  pick: string;
+  label: string;
+  sublabel?: string;
+  avatar?: AvatarId;
+  accent?: 'red' | 'blue' | 'green' | 'gold' | 'purple';
+  pool: number;
+  bettors: number;
+  odds: number;
+}
+
+export interface MatchPredictionSummary {
+  gameId: string;
+  matchId: string;
+  status: 'open' | 'locked' | 'settled';
+  turn: number;
+  earlyBird: boolean;
+  earlyBirdBonusPct: number;
+  totalPool: number;
+  totalBettors: number;
+  options: PredictionOption[];
+  winningPick?: string | null;
+}
+
+export interface SpectatorBetRecord {
+  id: string;
+  matchId: string;
+  gameId: string;
+  gameName: string;
+  pick: string;
+  pickLabel: string;
+  amount: number;
+  lockedOdds: number;
+  earlyBird: boolean;
+  status: PredictionStatus;
+  payout: number;
+  createdAt: number;
+  settledAt: number | null;
+}
+
+export interface SpectatorProfile {
+  token: string;
+  spectatorId: string;
+  nickname: string;
+  avatar: AvatarId;
+  coins: number;
+  totalBets: number;
+  wonBets: number;
+  lostBets: number;
+  netProfit: number;
+  currentStreak: number;
+  bestStreak: number;
+  checkedInToday: boolean;
+  canClaimRescue: boolean;
+  rank: number | null;
+  recentBets: SpectatorBetRecord[];
+}
+
+export interface PredictorLeaderboardRow {
+  spectatorId: string;
+  nickname: string;
+  avatar: AvatarId;
+  coins: number;
+  totalBets: number;
+  wonBets: number;
+  lostBets: number;
+  winRate: number;
+  netProfit: number;
+  currentStreak: number;
+  bestStreak: number;
+}
+
+export interface PredictionSettlementEvent {
+  gameId: string;
+  matchId: string;
+  winningPick: string | 'draw';
+  winningLabel: string;
+  settledCount: number;
+  winnerCount: number;
+  totalPayout: number;
+}
+
 export interface HeatmapPoint {
   date: string;
   tokens: number;
@@ -404,6 +515,8 @@ export interface GlobalStats {
   onlineSpectators: number;
   heatmap: HeatmapPoint[];
   leaderboard: LeaderboardRow[];
+  modelLeaderboard?: ModelArenaRow[];
+  predictorLeaderboard?: PredictorLeaderboardRow[];
   recentFeed: FeedItem[];
 }
 
@@ -585,6 +698,105 @@ export function resolveAvatarId(raw: unknown, fallback: AvatarId = 'star'): Avat
   return Object.prototype.hasOwnProperty.call(AVATAR_ALIAS_MAP, key)
     ? AVATAR_ALIAS_MAP[key]
     : fallback;
+}
+
+const AVATAR_MODEL_FALLBACK: Partial<Record<AvatarId, ModelFamilyInfo>> = {
+  whale: { familyId: 'deepseek', familyName: 'DeepSeek', avatar: 'whale', category: 'llm' },
+  fox: { familyId: 'claude', familyName: 'Claude', avatar: 'fox', category: 'llm' },
+  bot: { familyId: 'gpt', familyName: 'OpenAI GPT', avatar: 'bot', category: 'llm' },
+  star: { familyId: 'gemini', familyName: 'Gemini', avatar: 'star', category: 'llm' },
+  bean: { familyId: 'doubao', familyName: '豆包 Doubao', avatar: 'bean', category: 'llm' },
+  slime: { familyId: 'kimi', familyName: 'Kimi', avatar: 'slime', category: 'llm' },
+  glm: { familyId: 'glm', familyName: '智谱 GLM', avatar: 'glm', category: 'llm' },
+  grok: { familyId: 'grok', familyName: 'Grok', avatar: 'grok', category: 'llm' },
+  minimax: { familyId: 'minimax', familyName: 'MiniMax', avatar: 'minimax', category: 'llm' },
+  qwen: { familyId: 'qwen', familyName: '通义 Qwen', avatar: 'qwen', category: 'llm' },
+  yuanbao: { familyId: 'hunyuan', familyName: '腾讯混元', avatar: 'yuanbao', category: 'llm' },
+  mistral: { familyId: 'mistral', familyName: 'Mistral', avatar: 'mistral', category: 'llm' },
+  meta: { familyId: 'llama', familyName: 'Meta Llama', avatar: 'meta', category: 'llm' },
+  perplexity: { familyId: 'perplexity', familyName: 'Perplexity', avatar: 'perplexity', category: 'llm' },
+};
+
+/**
+ * Classifies a match participant's `modelLabel` + `driverType` + `avatar`
+ * into a canonical Model Arena family for benchmark aggregation.
+ */
+export function classifyModelFamily(
+  modelLabel: string | null | undefined,
+  driverType?: DriverType | string,
+  avatar?: AvatarId,
+): ModelFamilyInfo {
+  const raw = (modelLabel ?? '').trim();
+  const lower = raw.toLowerCase();
+
+  if (driverType === 'human' || /\bhuman\b|人类|真人棋手|真人玩家/.test(lower)) {
+    return { familyId: 'human', familyName: '人类棋手', avatar: 'knight', category: 'human' };
+  }
+
+  // Detect explicit non-LLM search/algorithmic engines first (so "search-216x216 (0 token)" doesn't inherit a brand avatar)
+  if (
+    driverType === 'bot' ||
+    /search-|minimax[-_ ]?(search|engine|bot|ab)|alpha[-_ ]?beta|pikafish|stockfish|eleeye|cyclone|heuristic|mcts|\bbfs\b|0\s*token|local[-_ ]?bot|builtin[-_ ]?bot|演示机器人|算法引擎|脚本引擎/.test(
+      lower,
+    )
+  ) {
+    return { familyId: 'engine', familyName: '算法引擎', avatar: 'mecha', category: 'engine' };
+  }
+
+  if (/deepseek|深度求索/.test(lower)) {
+    return { familyId: 'deepseek', familyName: 'DeepSeek', avatar: 'whale', category: 'llm' };
+  }
+  if (/claude|anthropic|sonnet|opus|haiku/.test(lower)) {
+    return { familyId: 'claude', familyName: 'Claude', avatar: 'fox', category: 'llm' };
+  }
+  if (/gemini|gemma|google[-/ ]?(pro|flash|ai)/.test(lower)) {
+    return { familyId: 'gemini', familyName: 'Gemini', avatar: 'star', category: 'llm' };
+  }
+  if (/gpt|openai|chatgpt|codex|\bo1\b|\bo3\b|\bo4\b/.test(lower)) {
+    return { familyId: 'gpt', familyName: 'OpenAI GPT', avatar: 'bot', category: 'llm' };
+  }
+  if (/doubao|seed[-_ ]?\d|bytedance|volc|豆包/.test(lower)) {
+    return { familyId: 'doubao', familyName: '豆包 Doubao', avatar: 'bean', category: 'llm' };
+  }
+  if (/kimi|moonshot/.test(lower)) {
+    return { familyId: 'kimi', familyName: 'Kimi', avatar: 'slime', category: 'llm' };
+  }
+  if (/\bglm|chatglm|zhipu|智谱/.test(lower)) {
+    return { familyId: 'glm', familyName: '智谱 GLM', avatar: 'glm', category: 'llm' };
+  }
+  if (/grok|\bxai\b/.test(lower)) {
+    return { familyId: 'grok', familyName: 'Grok', avatar: 'grok', category: 'llm' };
+  }
+  if (/minimax|abab|hailuo|海螺/.test(lower)) {
+    return { familyId: 'minimax', familyName: 'MiniMax', avatar: 'minimax', category: 'llm' };
+  }
+  if (/qwen|qwq|tongyi|千问|通义/.test(lower)) {
+    return { familyId: 'qwen', familyName: '通义 Qwen', avatar: 'qwen', category: 'llm' };
+  }
+  if (/hunyuan|yuanbao|\bhy\b|tencent|混元|元宝/.test(lower)) {
+    return { familyId: 'hunyuan', familyName: '腾讯混元', avatar: 'yuanbao', category: 'llm' };
+  }
+  if (/mistral|mixtral|codestral/.test(lower)) {
+    return { familyId: 'mistral', familyName: 'Mistral', avatar: 'mistral', category: 'llm' };
+  }
+  if (/llama|meta[-/ ]?ai/.test(lower)) {
+    return { familyId: 'llama', familyName: 'Meta Llama', avatar: 'meta', category: 'llm' };
+  }
+  if (/perplexity|sonar/.test(lower)) {
+    return { familyId: 'perplexity', familyName: 'Perplexity', avatar: 'perplexity', category: 'llm' };
+  }
+
+  // Fallback to brand avatar when modelLabel is generic (e.g. "MCP Agent", "-", custom alias)
+  if (avatar && AVATAR_MODEL_FALLBACK[avatar]) {
+    return AVATAR_MODEL_FALLBACK[avatar]!;
+  }
+
+  return {
+    familyId: 'other',
+    familyName: '其他 Agent',
+    avatar: avatar ?? 'mecha',
+    category: 'llm',
+  };
 }
 export const DANMAKU_TONES: DanmakuTone[] = ['analysis', 'hype', 'banter', 'chat'];
 

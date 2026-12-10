@@ -39,6 +39,7 @@ import { ByokDriver, HttpPollAgentDriver, WsAgentDriver } from './drivers.js';
 import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
 import { BenchSocketRateLimiter } from './bench.js';
 import { registerMcpRoutes } from './mcp.js';
+import { buildMatchPredictionSummary, resolvePredictionOutcome } from './predictions.js';
 
 export interface CreateParkServerOptions {
   dataDir?: string;
@@ -115,13 +116,42 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       totalMatches: totals.totalMatches,
       onlineSpectators: io.engine.clientsCount,
       heatmap: db.getHeatmap(84),
-      leaderboard: db.getLeaderboard(12),
+      leaderboard: db.getLeaderboard(20),
+      modelLeaderboard: db.getModelLeaderboard({ gameId: 'all' }).models,
+      predictorLeaderboard: db.getPredictorLeaderboard(20),
       recentFeed: db.getRecentFeed(10),
     };
   }
 
   function broadcastGlobalStats(): void {
     io.emit('stats:update', getGlobalStats());
+  }
+
+  const lastPredictionKeyByGame = new Map<string, string>();
+
+  function broadcastPredictionSummary(snapshot: ArenaSnapshot, force = false): void {
+    const board = (snapshot.boardState ?? {}) as { landlord?: string | null };
+    const earlyFlag = snapshot.phase === 'playing' && snapshot.turn <= 6 ? '1' : '0';
+    const key = `${snapshot.matchId}|${snapshot.phase}|${earlyFlag}|${board.landlord ?? ''}`;
+    const prevKey = lastPredictionKeyByGame.get(snapshot.gameId);
+    if (!force && prevKey === key) return;
+    lastPredictionKeyByGame.set(snapshot.gameId, key);
+
+    // Refund any orphaned pending bets from an aborted previous match on this arena
+    if (snapshot.phase === 'waiting' || snapshot.phase === 'matching') {
+      db.refundStalePredictions(snapshot.gameId);
+    } else if (snapshot.phase === 'playing' && snapshot.matchId) {
+      db.refundStalePredictions(snapshot.gameId, snapshot.matchId);
+    }
+
+    const summary = buildMatchPredictionSummary(snapshot, db);
+    const fighterSids = arenas.get(snapshot.gameId)?.getIsolatedAiFighterSocketIds() ?? [];
+    const target = io.to(`arena:${snapshot.gameId}`).to('lobby');
+    if (fighterSids.length > 0) {
+      target.except(fighterSids).emit('prediction:update', summary);
+    } else {
+      target.emit('prediction:update', summary);
+    }
   }
 
   for (const plugin of GAME_PLUGINS) {
@@ -139,6 +169,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
             io.to('lobby').emit('lobby:arena_update', snapshot);
           }
+          broadcastPredictionSummary(snapshot);
         },
         onMatchComplete: () => {
           broadcastGlobalStats();
@@ -199,6 +230,21 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         },
         onMatchRecorded: (record: MatchRecord) => {
           io.emit('match:recorded', record);
+          const currentRoom = arenas.get(record.gameId);
+          if (currentRoom) {
+            const snap = currentRoom.getSnapshot();
+            const outcome = resolvePredictionOutcome(snap, record);
+            const settlement = db.settleMatchPredictions(
+              record.gameId,
+              record.id,
+              outcome.winningPick,
+              outcome.winningLabel,
+            );
+            broadcastPredictionSummary(snap, true);
+            if (settlement) {
+              io.to(`arena:${record.gameId}`).to('lobby').emit('prediction:settled', settlement);
+            }
+          }
         },
         onMatchReflection: (evt: MatchReflectionEvent) => {
           io.emit('match:reflection', evt);
@@ -267,7 +313,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         }
         socket.join(`arena:${gameId}`);
         refreshSpectatorCounts();
-        socket.emit('arena:snapshot', arena.getSnapshot());
+        const snap = arena.getSnapshot();
+        socket.emit('arena:snapshot', snap);
+        socket.emit('prediction:update', buildMatchPredictionSummary(snap, db));
       }
     });
 
@@ -844,6 +892,145 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     arenas: Array.from(arenas.values()).map((a) => a.getSnapshot()),
     stats: getGlobalStats(),
   }));
+
+  app.get<{ Querystring: { gameId?: string } }>('/api/leaderboard/models', async (req) => {
+    const gameId = typeof req.query?.gameId === 'string' ? req.query.gameId : 'all';
+    return db.getModelLeaderboard({ gameId });
+  });
+
+  app.get<{ Querystring: { limit?: string } }>('/api/leaderboard/predictors', async (req) => {
+    const rawLimit = req.query?.limit ? Number(req.query.limit) : 25;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.round(rawLimit))) : 25;
+    return { predictors: db.getPredictorLeaderboard(limit) };
+  });
+
+  function readSpectatorToken(req: { headers: Record<string, unknown>; body?: unknown; query?: unknown }): string {
+    const hdr = req.headers['x-spectator-token'];
+    if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
+    const body = (req.body ?? {}) as { token?: unknown };
+    if (typeof body.token === 'string' && body.token.trim()) return body.token.trim();
+    const query = (req.query ?? {}) as { token?: unknown };
+    if (typeof query.token === 'string' && query.token.trim()) return query.token.trim();
+    return '';
+  }
+
+  app.post<{ Body: { token?: string; nickname?: string; avatar?: AvatarId } }>(
+    '/api/spectator/session',
+    async (req, reply) => {
+      const token = readSpectatorToken(req);
+      const rawNick = typeof req.body?.nickname === 'string' ? req.body.nickname : undefined;
+      if (rawNick && isGarbledText(rawNick, { strictName: true })) {
+        return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+      }
+      const profile = db.ensureSpectator(token || undefined, rawNick, req.body?.avatar);
+      return { profile };
+    },
+  );
+
+  app.patch<{ Body: { token?: string; nickname?: string; avatar?: AvatarId } }>(
+    '/api/spectator/profile',
+    async (req, reply) => {
+      const token = readSpectatorToken(req);
+      if (!token) return reply.code(400).send({ error: '缺少观众凭证 token' });
+      const rawNick = typeof req.body?.nickname === 'string' ? req.body.nickname : undefined;
+      if (rawNick !== undefined) {
+        if (isGarbledText(rawNick, { strictName: true })) {
+          return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+        }
+        const cleaned = sanitizePublicText(rawNick, 16);
+        if (!cleaned) {
+          return reply.code(400).send({ error: '昵称不能为空' });
+        }
+      }
+      const profile = db.updateSpectatorProfile(token, {
+        nickname: rawNick,
+        avatar: req.body?.avatar,
+      });
+      if (!profile) return reply.code(404).send({ error: '观众档案不存在' });
+      broadcastGlobalStats();
+      return { profile };
+    },
+  );
+
+  app.post<{ Body: { token?: string } }>('/api/spectator/checkin', async (req, reply) => {
+    const token = readSpectatorToken(req);
+    if (!token) return reply.code(400).send({ error: '缺少观众凭证 token' });
+    const res = db.claimDailyCheckin(token);
+    if (!res.ok) return reply.code(400).send(res);
+    broadcastGlobalStats();
+    return res;
+  });
+
+  app.post<{ Body: { token?: string } }>('/api/spectator/rescue', async (req, reply) => {
+    const token = readSpectatorToken(req);
+    if (!token) return reply.code(400).send({ error: '缺少观众凭证 token' });
+    const res = db.claimBankruptcyRescue(token);
+    if (!res.ok) return reply.code(400).send(res);
+    broadcastGlobalStats();
+    return res;
+  });
+
+  app.get<{ Params: { gameId: string }; Querystring: { token?: string } }>(
+    '/api/arenas/:gameId/prediction',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const snap = arena.getSnapshot();
+      const summary = buildMatchPredictionSummary(snap, db);
+      const token = readSpectatorToken(req);
+      const myBet = token && snap.matchId ? db.getSpectatorBetForMatch(token, snap.matchId) : null;
+      return { summary, myBet };
+    },
+  );
+
+  app.post<{
+    Params: { gameId: string };
+    Body: { token?: string; matchId?: string; pick?: string; amount?: number };
+  }>('/api/arenas/:gameId/prediction/bet', async (req, reply) => {
+    const arena = arenas.get(req.params.gameId);
+    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+    const token = readSpectatorToken(req);
+    if (!token) return reply.code(400).send({ error: '缺少观众凭证 token' });
+
+    const snap = arena.getSnapshot();
+    if (snap.phase !== 'playing' || !snap.matchId) {
+      return reply.code(400).send({ error: '当前擂台未在对局中，暂不可押注' });
+    }
+    if (req.body?.matchId && req.body.matchId !== snap.matchId) {
+      return reply.code(409).send({ error: '该对局已切换，请刷新后押注新局' });
+    }
+
+    const summary = buildMatchPredictionSummary(snap, db);
+    const pick = String(req.body?.pick ?? '').trim();
+    const chosen = summary.options.find((o) => o.pick === pick);
+    if (!chosen) {
+      return reply.code(400).send({ error: '无效的竞猜选项' });
+    }
+
+    const res = db.placePredictionBet({
+      token,
+      matchId: snap.matchId,
+      gameId: snap.gameId,
+      gameName: snap.name,
+      pick: chosen.pick,
+      pickLabel: chosen.label,
+      amount: Number(req.body?.amount ?? 0),
+      lockedOdds: chosen.odds,
+      earlyBird: summary.earlyBird,
+    });
+    if (!res.ok) {
+      return reply.code(400).send(res);
+    }
+
+    const updatedSummary = buildMatchPredictionSummary(snap, db);
+    broadcastPredictionSummary(snap, true);
+    return {
+      ok: true,
+      bet: res.bet,
+      profile: res.profile,
+      summary: updatedSummary,
+    };
+  });
 
   app.get<{ Querystring: { gameId?: string; limit?: string; offset?: string } }>(
     '/api/matches',

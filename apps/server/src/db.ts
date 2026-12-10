@@ -1,10 +1,14 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   ALL_SIDES,
+  classifyModelFamily,
   computeEloDelta,
+  resolveAvatarId,
+  sanitizePublicText,
   type AvatarId,
   type FeedItem,
   type HeatmapPoint,
@@ -13,7 +17,13 @@ import {
   type MatchRecord,
   type MatchReflection,
   type MatchReplay,
+  type ModelArenaRow,
+  type PredictionSettlementEvent,
+  type PredictionStatus,
+  type PredictorLeaderboardRow,
   type Side,
+  type SpectatorBetRecord,
+  type SpectatorProfile,
 } from '@token-park/shared';
 
 export interface MatchRecordInput {
@@ -50,8 +60,24 @@ const SIDE_ORDER: Record<Side, number> = {
   amber: 11,
 };
 
+const INITIAL_SPECTATOR_COINS = 1000;
+const DAILY_CHECKIN_BONUS = 500;
+const BANKRUPTCY_RESCUE_THRESHOLD = 100;
+const BANKRUPTCY_RESCUE_BONUS = 300;
+const MIN_BET_AMOUNT = 10;
+const MAX_BET_AMOUNT = 500;
+
+function getBeijingDateKey(nowMs = Date.now()): string {
+  const shifted = new Date(nowMs + 8 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
 export class ParkDatabase {
   private db: DatabaseSync;
+  private modelLeaderboardCache = new Map<
+    string,
+    { totalMatches: number; rows: ModelArenaRow[]; updatedAt: number }
+  >();
 
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -115,6 +141,48 @@ export class ParkDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_match_replays_finished ON match_replays(finished_at DESC);
+
+      CREATE TABLE IF NOT EXISTS spectators (
+        token TEXT PRIMARY KEY,
+        spectator_id TEXT NOT NULL UNIQUE,
+        nickname TEXT NOT NULL,
+        avatar TEXT NOT NULL DEFAULT 'star',
+        coins INTEGER NOT NULL DEFAULT ${INITIAL_SPECTATOR_COINS},
+        total_bets INTEGER NOT NULL DEFAULT 0,
+        won_bets INTEGER NOT NULL DEFAULT 0,
+        lost_bets INTEGER NOT NULL DEFAULT 0,
+        net_profit INTEGER NOT NULL DEFAULT 0,
+        current_streak INTEGER NOT NULL DEFAULT 0,
+        best_streak INTEGER NOT NULL DEFAULT 0,
+        last_checkin_date TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_spectators_rank
+        ON spectators(coins DESC, won_bets DESC, best_streak DESC);
+
+      CREATE TABLE IF NOT EXISTS match_predictions (
+        id TEXT PRIMARY KEY,
+        match_id TEXT NOT NULL,
+        game_id TEXT NOT NULL,
+        game_name TEXT NOT NULL,
+        spectator_token TEXT NOT NULL,
+        pick TEXT NOT NULL,
+        pick_label TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        locked_odds REAL NOT NULL DEFAULT 1.8,
+        early_bird INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        payout INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER,
+        UNIQUE(match_id, spectator_token)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_predictions_match ON match_predictions(match_id);
+      CREATE INDEX IF NOT EXISTS idx_predictions_spectator ON match_predictions(spectator_token, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_predictions_game_status ON match_predictions(game_id, status);
     `);
 
     this.migrateMatchesSchema();
@@ -432,6 +500,8 @@ export class ParkDatabase {
          ON CONFLICT(date) DO UPDATE SET tokens = tokens + excluded.tokens, matches = matches + 1`,
       )
       .run(today, input.totalTokens);
+
+    this.modelLeaderboardCache.clear();
 
     return {
       id: input.id,
@@ -758,6 +828,766 @@ export class ParkDatabase {
         tokens: Number(r.tokens),
         reflectionCount: Number(r.reflection_count ?? 0),
         timestamp: Number(r.finished_at),
+      };
+    });
+  }
+
+  getModelLeaderboard(options?: { gameId?: string }): {
+    gameId: string;
+    totalMatches: number;
+    updatedAt: number;
+    models: ModelArenaRow[];
+  } {
+    const rawGameId = options?.gameId?.trim();
+    const gameId = rawGameId && rawGameId !== 'all' ? rawGameId : 'all';
+    const cached = this.modelLeaderboardCache.get(gameId);
+    if (cached) {
+      return {
+        gameId,
+        totalMatches: cached.totalMatches,
+        updatedAt: cached.updatedAt,
+        models: cached.rows,
+      };
+    }
+
+    // Build fallback lookup from players table for legacy matches without participants_json
+    const playerMeta = new Map<string, { modelLabel: string; avatar: AvatarId }>();
+    const playerRows = this.db
+      .prepare('SELECT name, model_label, avatar FROM players')
+      .all() as Record<string, unknown>[];
+    for (const pr of playerRows) {
+      playerMeta.set(String(pr.name), {
+        modelLabel: String(pr.model_label ?? ''),
+        avatar: resolveAvatarId(pr.avatar, 'star'),
+      });
+    }
+
+    const matchRows = (
+      gameId === 'all'
+        ? this.db
+            .prepare(
+              `SELECT red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
+               FROM matches
+               ORDER BY finished_at ASC`,
+            )
+            .all()
+        : this.db
+            .prepare(
+              `SELECT red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
+               FROM matches
+               WHERE game_id = ?
+               ORDER BY finished_at ASC`,
+            )
+            .all(gameId)
+    ) as Record<string, unknown>[];
+
+    interface FamilyAcc {
+      familyId: string;
+      familyName: string;
+      avatar: AvatarId;
+      category: 'llm' | 'human' | 'engine';
+      elo: number;
+      matches: number;
+      wins: number;
+      losses: number;
+      draws: number;
+      totalTokens: number;
+      agents: Set<string>;
+      modelCounts: Map<string, number>;
+    }
+
+    const families = new Map<string, FamilyAcc>();
+    const getOrCreate = (
+      modelLabel: string,
+      driverType?: string,
+      avatar?: AvatarId,
+    ): FamilyAcc => {
+      const info = classifyModelFamily(modelLabel, driverType, avatar);
+      let acc = families.get(info.familyId);
+      if (!acc) {
+        acc = {
+          familyId: info.familyId,
+          familyName: info.familyName,
+          avatar: info.avatar,
+          category: info.category,
+          elo: 1200,
+          matches: 0,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          totalTokens: 0,
+          agents: new Set<string>(),
+          modelCounts: new Map<string, number>(),
+        };
+        families.set(info.familyId, acc);
+      }
+      return acc;
+    };
+
+    for (const r of matchRows) {
+      const winnerSide = String(r.winner_side) as Side | 'draw';
+      const redName = String(r.red_name ?? '');
+      const blueName = String(r.blue_name ?? '');
+      const matchTokens = Number(r.tokens ?? 0);
+
+      let participants: MatchParticipantRecord[] = [];
+      try {
+        const parsed = JSON.parse(String(r.participants_json || '[]')) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          participants = parsed as MatchParticipantRecord[];
+        }
+      } catch {
+        participants = [];
+      }
+
+      if (participants.length === 0) {
+        const redMeta = playerMeta.get(redName);
+        const blueMeta = playerMeta.get(blueName);
+        participants = [
+          {
+            side: 'red',
+            name: redName,
+            modelLabel: redMeta?.modelLabel ?? '-',
+            avatar: redMeta?.avatar ?? 'whale',
+            driverType: 'ws',
+            tokensUsed: Math.round(matchTokens / 2),
+            streak: 0,
+            strikes: 0,
+          },
+          {
+            side: 'blue',
+            name: blueName,
+            modelLabel: blueMeta?.modelLabel ?? '-',
+            avatar: blueMeta?.avatar ?? 'fox',
+            driverType: 'ws',
+            tokensUsed: Math.round(matchTokens / 2),
+            streak: 0,
+            strikes: 0,
+          },
+        ];
+      }
+
+      let winnerSides: Side[] = [];
+      if (winnerSide !== 'draw') {
+        try {
+          const parsed = JSON.parse(String(r.winner_sides_json || '[]')) as unknown;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            winnerSides = parsed.filter((s): s is Side => (ALL_SIDES as readonly string[]).includes(String(s)));
+          }
+        } catch {
+          winnerSides = [];
+        }
+        if (winnerSides.length === 0) {
+          winnerSides = [winnerSide];
+        }
+      }
+
+      const resolved = participants.map((p) => {
+        const meta = playerMeta.get(p.name);
+        const effectiveModel = p.modelLabel && p.modelLabel !== '-' ? p.modelLabel : meta?.modelLabel ?? '-';
+        const effectiveAvatar = resolveAvatarId(p.avatar ?? meta?.avatar, 'star');
+        const fam = getOrCreate(effectiveModel, p.driverType, effectiveAvatar);
+        fam.matches += 1;
+        fam.totalTokens += Math.max(0, Number(p.tokensUsed ?? 0));
+        if (p.name) fam.agents.add(p.name);
+        if (effectiveModel && effectiveModel !== '-' && effectiveModel.length <= 48) {
+          fam.modelCounts.set(effectiveModel, (fam.modelCounts.get(effectiveModel) ?? 0) + 1);
+        }
+        return { p, fam };
+      });
+
+      const scale = 2 / Math.max(2, resolved.length);
+      const deltas = new Map<string, number>();
+      const addDelta = (familyId: string, d: number) => {
+        deltas.set(familyId, (deltas.get(familyId) ?? 0) + d);
+      };
+
+      if (winnerSide === 'draw') {
+        const avgElo = resolved.reduce((sum, x) => sum + x.fam.elo, 0) / Math.max(1, resolved.length);
+        for (const { fam } of resolved) {
+          fam.draws += 1;
+          const { winnerDelta } = computeEloDelta(fam.elo, avgElo, true);
+          addDelta(fam.familyId, winnerDelta * scale);
+        }
+      } else {
+        const winners = resolved.filter((x) => winnerSides.includes(x.p.side));
+        const losers = resolved.filter((x) => !winnerSides.includes(x.p.side));
+        const avgWinnerElo =
+          winners.length > 0
+            ? winners.reduce((sum, x) => sum + x.fam.elo, 0) / winners.length
+            : 1200;
+        const avgLoserElo =
+          losers.length > 0
+            ? losers.reduce((sum, x) => sum + x.fam.elo, 0) / losers.length
+            : 1200;
+
+        for (const { fam } of winners) {
+          fam.wins += 1;
+          const { winnerDelta } = computeEloDelta(fam.elo, avgLoserElo, false);
+          addDelta(fam.familyId, winnerDelta * scale);
+        }
+        for (const { fam } of losers) {
+          fam.losses += 1;
+          const { loserDelta } = computeEloDelta(avgWinnerElo, fam.elo, false);
+          addDelta(fam.familyId, loserDelta * scale);
+        }
+      }
+
+      for (const [fid, d] of deltas.entries()) {
+        const fam = families.get(fid);
+        if (fam) {
+          fam.elo = Math.max(800, Math.round(fam.elo + d));
+        }
+      }
+    }
+
+    const rows: ModelArenaRow[] = Array.from(families.values())
+      .map((f) => {
+        const decided = f.wins + f.losses;
+        const winRate = decided > 0 ? Math.round((f.wins / decided) * 1000) / 10 : 0;
+        const topModels = Array.from(f.modelCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 2)
+          .map(([label]) => label);
+        return {
+          familyId: f.familyId,
+          familyName: f.familyName,
+          avatar: f.avatar,
+          category: f.category,
+          elo: f.elo,
+          matches: f.matches,
+          wins: f.wins,
+          losses: f.losses,
+          draws: f.draws,
+          winRate,
+          totalTokens: f.totalTokens,
+          avgTokensPerMatch: f.matches > 0 ? Math.round(f.totalTokens / f.matches) : 0,
+          avgTokensPerWin: f.wins > 0 ? Math.round(f.totalTokens / f.wins) : null,
+          uniqueAgents: f.agents.size,
+          topModels,
+        };
+      })
+      .sort((a, b) => b.elo - a.elo || b.winRate - a.winRate || b.matches - a.matches);
+
+    const updatedAt = Date.now();
+    this.modelLeaderboardCache.set(gameId, {
+      totalMatches: matchRows.length,
+      rows,
+      updatedAt,
+    });
+    return {
+      gameId,
+      totalMatches: matchRows.length,
+      updatedAt,
+      models: rows,
+    };
+  }
+
+  private hydrateBetRow(r: Record<string, unknown>): SpectatorBetRecord {
+    return {
+      id: String(r.id),
+      matchId: String(r.match_id),
+      gameId: String(r.game_id),
+      gameName: String(r.game_name),
+      pick: String(r.pick),
+      pickLabel: String(r.pick_label),
+      amount: Number(r.amount),
+      lockedOdds: Number(r.locked_odds),
+      earlyBird: Boolean(r.early_bird),
+      status: String(r.status) as PredictionStatus,
+      payout: Number(r.payout ?? 0),
+      createdAt: Number(r.created_at),
+      settledAt: r.settled_at != null ? Number(r.settled_at) : null,
+    };
+  }
+
+  private buildSpectatorProfile(row: Record<string, unknown>): SpectatorProfile {
+    const token = String(row.token);
+    const coins = Number(row.coins);
+    const totalBets = Number(row.total_bets ?? 0);
+    const wonBets = Number(row.won_bets ?? 0);
+    const lostBets = Number(row.lost_bets ?? 0);
+    const bestStreak = Number(row.best_streak ?? 0);
+    const today = getBeijingDateKey();
+    const checkedInToday = String(row.last_checkin_date ?? '') === today;
+
+    const pendingRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM match_predictions WHERE spectator_token = ? AND status = 'pending'")
+      .get(token) as Record<string, unknown>;
+    const pendingCount = Number(pendingRow?.cnt ?? 0);
+    const canClaimRescue = coins < BANKRUPTCY_RESCUE_THRESHOLD && pendingCount === 0;
+
+    const rankRow = this.db
+      .prepare(
+        `SELECT COUNT(*) + 1 AS rk FROM spectators
+         WHERE total_bets > 0
+           AND (coins > ? OR (coins = ? AND won_bets > ?) OR (coins = ? AND won_bets = ? AND best_streak > ?))`,
+      )
+      .get(coins, coins, wonBets, coins, wonBets, bestStreak) as Record<string, unknown>;
+
+    const betRows = this.db
+      .prepare(
+        `SELECT id, match_id, game_id, game_name, pick, pick_label, amount, locked_odds, early_bird, status, payout, created_at, settled_at
+         FROM match_predictions
+         WHERE spectator_token = ?
+         ORDER BY created_at DESC
+         LIMIT 20`,
+      )
+      .all(token) as Record<string, unknown>[];
+
+    return {
+      token,
+      spectatorId: String(row.spectator_id),
+      nickname: String(row.nickname),
+      avatar: resolveAvatarId(row.avatar, 'star'),
+      coins,
+      totalBets,
+      wonBets,
+      lostBets,
+      netProfit: Number(row.net_profit ?? 0),
+      currentStreak: Number(row.current_streak ?? 0),
+      bestStreak,
+      checkedInToday,
+      canClaimRescue,
+      rank: totalBets > 0 ? Number(rankRow?.rk ?? 1) : null,
+      recentBets: betRows.map((b) => this.hydrateBetRow(b)),
+    };
+  }
+
+  ensureSpectator(token?: string, nickname?: string, avatar?: AvatarId): SpectatorProfile {
+    const cleanToken = typeof token === 'string' && /^[a-zA-Z0-9_-]{16,64}$/.test(token.trim()) ? token.trim() : '';
+    if (cleanToken) {
+      const existing = this.db
+        .prepare('SELECT * FROM spectators WHERE token = ?')
+        .get(cleanToken) as Record<string, unknown> | undefined;
+      if (existing) {
+        return this.buildSpectatorProfile(existing);
+      }
+    }
+
+    const newToken = cleanToken || `sp_${crypto.randomBytes(16).toString('hex')}`;
+    const publicId = `u_${crypto.randomBytes(5).toString('hex')}`;
+    const safeNick = sanitizePublicText(nickname, 16) || `吃瓜观众#${crypto.randomInt(1000, 9999)}`;
+    const safeAvatar = resolveAvatarId(avatar, 'star');
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO spectators (token, spectator_id, nickname, avatar, coins, total_bets, won_bets, lost_bets, net_profit, current_streak, best_streak, last_checkin_date, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, '', ?, ?)`,
+      )
+      .run(newToken, publicId, safeNick, safeAvatar, INITIAL_SPECTATOR_COINS, now, now);
+
+    const created = this.db
+      .prepare('SELECT * FROM spectators WHERE token = ?')
+      .get(newToken) as Record<string, unknown>;
+    return this.buildSpectatorProfile(created);
+  }
+
+  getSpectatorProfile(token: string): SpectatorProfile | null {
+    const clean = token.trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare('SELECT * FROM spectators WHERE token = ?')
+      .get(clean) as Record<string, unknown> | undefined;
+    return row ? this.buildSpectatorProfile(row) : null;
+  }
+
+  updateSpectatorProfile(
+    token: string,
+    updates: { nickname?: string; avatar?: AvatarId },
+  ): SpectatorProfile | null {
+    const existing = this.db
+      .prepare('SELECT * FROM spectators WHERE token = ?')
+      .get(token) as Record<string, unknown> | undefined;
+    if (!existing) return null;
+
+    const nextNick = updates.nickname !== undefined ? sanitizePublicText(updates.nickname, 16) : String(existing.nickname);
+    const finalNick = nextNick || String(existing.nickname);
+    const nextAvatar = updates.avatar !== undefined ? resolveAvatarId(updates.avatar, 'star') : resolveAvatarId(existing.avatar, 'star');
+
+    this.db
+      .prepare('UPDATE spectators SET nickname = ?, avatar = ?, updated_at = ? WHERE token = ?')
+      .run(finalNick, nextAvatar, Date.now(), token);
+
+    return this.getSpectatorProfile(token);
+  }
+
+  claimDailyCheckin(token: string): {
+    ok: boolean;
+    bonus: number;
+    error?: string;
+    profile: SpectatorProfile | null;
+  } {
+    const today = getBeijingDateKey();
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM spectators WHERE token = ?')
+        .get(token) as Record<string, unknown> | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, bonus: 0, error: '观众档案不存在', profile: null };
+      }
+      if (String(row.last_checkin_date ?? '') === today) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, bonus: 0, error: '今日已签到领过像素币，明天再来！', profile: this.buildSpectatorProfile(row) };
+      }
+      this.db
+        .prepare(
+          'UPDATE spectators SET coins = coins + ?, last_checkin_date = ?, updated_at = ? WHERE token = ?',
+        )
+        .run(DAILY_CHECKIN_BONUS, today, now, token);
+      this.db.exec('COMMIT');
+      return { ok: true, bonus: DAILY_CHECKIN_BONUS, profile: this.getSpectatorProfile(token) };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  claimBankruptcyRescue(token: string): {
+    ok: boolean;
+    bonus: number;
+    error?: string;
+    profile: SpectatorProfile | null;
+  } {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM spectators WHERE token = ?')
+        .get(token) as Record<string, unknown> | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, bonus: 0, error: '观众档案不存在', profile: null };
+      }
+      const coins = Number(row.coins ?? 0);
+      const pending = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM match_predictions WHERE spectator_token = ? AND status = 'pending'")
+        .get(token) as Record<string, unknown>;
+      if (coins >= BANKRUPTCY_RESCUE_THRESHOLD) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          bonus: 0,
+          error: `当前仍有 ${coins} 像素币，低于 ${BANKRUPTCY_RESCUE_THRESHOLD} 才可领取低保`,
+          profile: this.buildSpectatorProfile(row),
+        };
+      }
+      if (Number(pending?.cnt ?? 0) > 0) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          bonus: 0,
+          error: '还有进行中的竞猜未结算，请先等待开奖',
+          profile: this.buildSpectatorProfile(row),
+        };
+      }
+      this.db
+        .prepare('UPDATE spectators SET coins = coins + ?, updated_at = ? WHERE token = ?')
+        .run(BANKRUPTCY_RESCUE_BONUS, now, token);
+      this.db.exec('COMMIT');
+      return { ok: true, bonus: BANKRUPTCY_RESCUE_BONUS, profile: this.getSpectatorProfile(token) };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  getMatchPredictionPool(matchId: string): Map<string, { pool: number; bettors: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT pick, SUM(amount) AS pool, COUNT(*) AS bettors
+         FROM match_predictions
+         WHERE match_id = ?
+         GROUP BY pick`,
+      )
+      .all(matchId) as Record<string, unknown>[];
+    const map = new Map<string, { pool: number; bettors: number }>();
+    for (const r of rows) {
+      map.set(String(r.pick), {
+        pool: Number(r.pool ?? 0),
+        bettors: Number(r.bettors ?? 0),
+      });
+    }
+    return map;
+  }
+
+  getSpectatorBetForMatch(token: string, matchId: string): SpectatorBetRecord | null {
+    if (!token || !matchId) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, match_id, game_id, game_name, pick, pick_label, amount, locked_odds, early_bird, status, payout, created_at, settled_at
+         FROM match_predictions
+         WHERE spectator_token = ? AND match_id = ?`,
+      )
+      .get(token, matchId) as Record<string, unknown> | undefined;
+    return row ? this.hydrateBetRow(row) : null;
+  }
+
+  placePredictionBet(input: {
+    token: string;
+    matchId: string;
+    gameId: string;
+    gameName: string;
+    pick: string;
+    pickLabel: string;
+    amount: number;
+    lockedOdds: number;
+    earlyBird: boolean;
+  }): { ok: boolean; error?: string; bet?: SpectatorBetRecord; profile?: SpectatorProfile } {
+    const amount = Math.round(Number(input.amount));
+    if (!Number.isFinite(amount) || amount < MIN_BET_AMOUNT || amount > MAX_BET_AMOUNT) {
+      return { ok: false, error: `单局下注范围为 ${MIN_BET_AMOUNT} ~ ${MAX_BET_AMOUNT} 像素币` };
+    }
+
+    const now = Date.now();
+    const betId = `bet_${crypto.randomBytes(6).toString('hex')}`;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const spec = this.db
+        .prepare('SELECT * FROM spectators WHERE token = ?')
+        .get(input.token) as Record<string, unknown> | undefined;
+      if (!spec) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, error: '观众钱包尚未初始化，请刷新重试' };
+      }
+
+      const existingBet = this.db
+        .prepare('SELECT id FROM match_predictions WHERE match_id = ? AND spectator_token = ?')
+        .get(input.matchId, input.token) as Record<string, unknown> | undefined;
+      if (existingBet) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, error: '本局已经下过注了，请静待开奖！' };
+      }
+
+      const coins = Number(spec.coins ?? 0);
+      if (coins < amount) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, error: `像素币不足（当前余额 ${coins}），可每日签到或余额低于 100 时领低保` };
+      }
+
+      this.db
+        .prepare('UPDATE spectators SET coins = coins - ?, updated_at = ? WHERE token = ?')
+        .run(amount, now, input.token);
+
+      this.db
+        .prepare(
+          `INSERT INTO match_predictions
+           (id, match_id, game_id, game_name, spectator_token, pick, pick_label, amount, locked_odds, early_bird, status, payout, created_at, settled_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL)`,
+        )
+        .run(
+          betId,
+          input.matchId,
+          input.gameId,
+          input.gameName,
+          input.token,
+          input.pick,
+          input.pickLabel,
+          amount,
+          Math.max(1.1, Math.min(8.0, Number(input.lockedOdds.toFixed(2)))),
+          input.earlyBird ? 1 : 0,
+          now,
+        );
+
+      this.db.exec('COMMIT');
+      const bet = this.getSpectatorBetForMatch(input.token, input.matchId) ?? undefined;
+      const profile = this.getSpectatorProfile(input.token) ?? undefined;
+      return { ok: true, bet, profile };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  settleMatchPredictions(
+    gameId: string,
+    matchId: string,
+    winningPick: string | 'draw',
+    winningLabel: string,
+  ): PredictionSettlementEvent | null {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const pending = this.db
+        .prepare(
+          `SELECT id, spectator_token, pick, amount, locked_odds
+           FROM match_predictions
+           WHERE match_id = ? AND status = 'pending'`,
+        )
+        .all(matchId) as Record<string, unknown>[];
+
+      if (pending.length === 0) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+
+      let winnerCount = 0;
+      let totalPayout = 0;
+
+      const updateBet = this.db.prepare(
+        'UPDATE match_predictions SET status = ?, payout = ?, settled_at = ? WHERE id = ?',
+      );
+      const refundSpectator = this.db.prepare(
+        'UPDATE spectators SET coins = coins + ?, updated_at = ? WHERE token = ?',
+      );
+      const winSpectator = this.db.prepare(
+        `UPDATE spectators
+         SET coins = coins + ?,
+             total_bets = total_bets + 1,
+             won_bets = won_bets + 1,
+             net_profit = net_profit + ?,
+             current_streak = current_streak + 1,
+             best_streak = CASE WHEN current_streak + 1 > best_streak THEN current_streak + 1 ELSE best_streak END,
+             updated_at = ?
+         WHERE token = ?`,
+      );
+      const loseSpectator = this.db.prepare(
+        `UPDATE spectators
+         SET total_bets = total_bets + 1,
+             lost_bets = lost_bets + 1,
+             net_profit = net_profit - ?,
+             current_streak = 0,
+             updated_at = ?
+         WHERE token = ?`,
+      );
+
+      for (const b of pending) {
+        const betId = String(b.id);
+        const token = String(b.spectator_token);
+        const pick = String(b.pick);
+        const amount = Number(b.amount);
+        const lockedOdds = Number(b.locked_odds ?? 1.8);
+
+        if (winningPick === 'draw') {
+          updateBet.run('refunded', amount, now, betId);
+          refundSpectator.run(amount, now, token);
+          totalPayout += amount;
+        } else if (pick === winningPick) {
+          const payout = Math.max(amount + 1, Math.round(amount * lockedOdds));
+          updateBet.run('won', payout, now, betId);
+          winSpectator.run(payout, payout - amount, now, token);
+          winnerCount += 1;
+          totalPayout += payout;
+        } else {
+          updateBet.run('lost', 0, now, betId);
+          loseSpectator.run(amount, now, token);
+        }
+      }
+
+      this.db.exec('COMMIT');
+      return {
+        gameId,
+        matchId,
+        winningPick,
+        winningLabel,
+        settledCount: pending.length,
+        winnerCount,
+        totalPayout,
+      };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  refundStalePredictions(gameId: string, activeMatchId?: string): number {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = (
+        activeMatchId
+          ? this.db
+              .prepare(
+                `SELECT id, spectator_token, amount
+                 FROM match_predictions
+                 WHERE game_id = ? AND status = 'pending' AND match_id != ?`,
+              )
+              .all(gameId, activeMatchId)
+          : this.db
+              .prepare(
+                `SELECT id, spectator_token, amount
+                 FROM match_predictions
+                 WHERE game_id = ? AND status = 'pending'`,
+              )
+              .all(gameId)
+      ) as Record<string, unknown>[];
+
+      if (rows.length === 0) {
+        this.db.exec('COMMIT');
+        return 0;
+      }
+
+      const updateBet = this.db.prepare(
+        "UPDATE match_predictions SET status = 'refunded', payout = ?, settled_at = ? WHERE id = ?",
+      );
+      const refundSpec = this.db.prepare(
+        'UPDATE spectators SET coins = coins + ?, updated_at = ? WHERE token = ?',
+      );
+
+      for (const r of rows) {
+        const amount = Number(r.amount);
+        updateBet.run(amount, now, String(r.id));
+        refundSpec.run(amount, now, String(r.spectator_token));
+      }
+
+      this.db.exec('COMMIT');
+      return rows.length;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  getPredictorLeaderboard(limit = 20): PredictorLeaderboardRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT spectator_id, nickname, avatar, coins, total_bets, won_bets, lost_bets, net_profit, current_streak, best_streak
+         FROM spectators
+         WHERE total_bets > 0
+         ORDER BY coins DESC, won_bets DESC, best_streak DESC, net_profit DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Record<string, unknown>[];
+
+    return rows.map((r) => {
+      const won = Number(r.won_bets ?? 0);
+      const lost = Number(r.lost_bets ?? 0);
+      const decided = won + lost;
+      return {
+        spectatorId: String(r.spectator_id),
+        nickname: String(r.nickname),
+        avatar: resolveAvatarId(r.avatar, 'star'),
+        coins: Number(r.coins),
+        totalBets: Number(r.total_bets ?? 0),
+        wonBets: won,
+        lostBets: lost,
+        winRate: decided > 0 ? Math.round((won / decided) * 1000) / 10 : 0,
+        netProfit: Number(r.net_profit ?? 0),
+        currentStreak: Number(r.current_streak ?? 0),
+        bestStreak: Number(r.best_streak ?? 0),
       };
     });
   }

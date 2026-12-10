@@ -10,10 +10,13 @@ import {
   type DanmakuMessage,
   type GlobalStats,
   type HumanDefendPromptPayload,
+  type MatchPredictionSummary,
   type MatchRecord,
   type MatchReflectionEvent,
   type PlayerSlot,
+  type PredictionSettlementEvent,
   type Side,
+  type SpectatorProfile,
   type TurnRequestPayload,
 } from '@token-park/shared';
 import type { DoudizhuState, GomokuState, KofState, TankState, WerewolfState, XiangqiState } from '@token-park/games';
@@ -59,6 +62,10 @@ import { DanmakuOverlay } from './components/DanmakuOverlay';
 import { DanmakuSettingsPopover } from './components/DanmakuSettingsPopover';
 import { DiscussionPanel } from './components/DiscussionPanel';
 import { MatchHistoryView } from './components/MatchHistoryView';
+import { LeaderboardView, type LeaderboardSubTab } from './components/LeaderboardView';
+import { PredictionPanel } from './components/PredictionPanel';
+
+const SPECTATOR_TOKEN_STORAGE_KEY = 'tokenpark_spectator_token';
 
 const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] as const;
 type ArenaViewId = (typeof ARENA_ORDER)[number];
@@ -228,7 +235,14 @@ export const App: React.FC = () => {
   const handleCloseDmSettings = useCallback(() => {
     setDmSettingsOpen(false);
   }, []);
-  const [rightTab, setRightTab] = useState<'discussion' | 'stats'>('discussion');
+  const [rightTab, setRightTab] = useState<'discussion' | 'predict' | 'stats'>('discussion');
+  const [leaderboardSubTab, setLeaderboardSubTab] = useState<LeaderboardSubTab>('models');
+  const [spectatorProfile, setSpectatorProfile] = useState<SpectatorProfile | null>(null);
+  const spectatorTokenRef = useRef<string>('');
+  const [predictionByGame, setPredictionByGame] = useState<Record<string, MatchPredictionSummary>>({});
+  const [latestSettlement, setLatestSettlement] = useState<PredictionSettlementEvent | null>(null);
+  const [predBusy, setPredBusy] = useState(false);
+  const [predNotice, setPredNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [liveDanmaku, setLiveDanmaku] = useState<DanmakuMessage[]>([]);
   const [speakingSeats, setSpeakingSeats] = useState<Record<string, number>>({});
   const [matchHistory, setMatchHistory] = useState<MatchRecord[]>([]);
@@ -274,6 +288,191 @@ export const App: React.FC = () => {
   useEffect(() => {
     void fetchMatchHistory();
   }, [fetchMatchHistory]);
+
+  const showPredNotice = useCallback((kind: 'ok' | 'err', text: string) => {
+    setPredNotice({ kind, text });
+    window.setTimeout(() => {
+      setPredNotice((cur) => (cur?.text === text ? null : cur));
+    }, 4500);
+  }, []);
+
+  const syncSpectatorSession = useCallback(async () => {
+    let saved = spectatorTokenRef.current;
+    if (!saved) {
+      try {
+        saved = window.localStorage.getItem(SPECTATOR_TOKEN_STORAGE_KEY) ?? '';
+      } catch {
+        saved = '';
+      }
+    }
+    try {
+      const resp = await fetch('/api/spectator/session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(saved ? { 'x-spectator-token': saved } : {}),
+        },
+        body: JSON.stringify(saved ? { token: saved } : {}),
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { profile?: SpectatorProfile };
+      if (data.profile) {
+        spectatorTokenRef.current = data.profile.token;
+        try {
+          window.localStorage.setItem(SPECTATOR_TOKEN_STORAGE_KEY, data.profile.token);
+        } catch {
+          // ignore storage failures
+        }
+        setSpectatorProfile(data.profile);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncSpectatorSession();
+  }, [syncSpectatorSession]);
+
+  const fetchPredictionForGame = useCallback(async (gameId: string) => {
+    if (!gameId) return;
+    try {
+      const token = spectatorTokenRef.current;
+      const resp = await fetch(`/api/arenas/${encodeURIComponent(gameId)}/prediction`, {
+        headers: token ? { 'x-spectator-token': token } : undefined,
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { summary?: MatchPredictionSummary };
+      if (data.summary) {
+        setPredictionByGame((prev) => ({ ...prev, [data.summary!.gameId]: data.summary! }));
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  const handlePlaceBet = useCallback(
+    async (gameId: string, matchId: string, pick: string, amount: number) => {
+      const token = spectatorTokenRef.current;
+      if (!token) {
+        await syncSpectatorSession();
+      }
+      const activeToken = spectatorTokenRef.current;
+      if (!activeToken) {
+        showPredNotice('err', '观众钱包初始化失败，请刷新重试');
+        return;
+      }
+      setPredBusy(true);
+      try {
+        const resp = await fetch(`/api/arenas/${encodeURIComponent(gameId)}/prediction/bet`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-spectator-token': activeToken,
+          },
+          body: JSON.stringify({ matchId, pick, amount }),
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          error?: string;
+          profile?: SpectatorProfile;
+          summary?: MatchPredictionSummary;
+        };
+        if (!resp.ok || !data.ok) {
+          showPredNotice('err', data.error ?? '押注失败，请重试');
+          return;
+        }
+        if (data.profile) setSpectatorProfile(data.profile);
+        if (data.summary) {
+          setPredictionByGame((prev) => ({ ...prev, [data.summary!.gameId]: data.summary! }));
+        }
+        sfx.kofGuard();
+        showPredNotice('ok', `押注成功！已锁定 ${amount} 像素币，静待开奖`);
+      } catch {
+        showPredNotice('err', '网络异常，押注未提交');
+      } finally {
+        setPredBusy(false);
+      }
+    },
+    [showPredNotice, syncSpectatorSession],
+  );
+
+  const handleClaimCheckin = useCallback(async () => {
+    const activeToken = spectatorTokenRef.current;
+    if (!activeToken) return;
+    setPredBusy(true);
+    try {
+      const resp = await fetch('/api/spectator/checkin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-spectator-token': activeToken },
+        body: JSON.stringify({ token: activeToken }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; bonus?: number; error?: string; profile?: SpectatorProfile };
+      if (data.profile) setSpectatorProfile(data.profile);
+      if (!resp.ok || !data.ok) {
+        showPredNotice('err', data.error ?? '今日已签到');
+        return;
+      }
+      sfx.coin();
+      showPredNotice('ok', `每日签到成功！免费领取 +${data.bonus ?? 500} 像素币`);
+    } catch {
+      showPredNotice('err', '签到失败，请稍后重试');
+    } finally {
+      setPredBusy(false);
+    }
+  }, [showPredNotice]);
+
+  const handleClaimRescue = useCallback(async () => {
+    const activeToken = spectatorTokenRef.current;
+    if (!activeToken) return;
+    setPredBusy(true);
+    try {
+      const resp = await fetch('/api/spectator/rescue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-spectator-token': activeToken },
+        body: JSON.stringify({ token: activeToken }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; bonus?: number; error?: string; profile?: SpectatorProfile };
+      if (data.profile) setSpectatorProfile(data.profile);
+      if (!resp.ok || !data.ok) {
+        showPredNotice('err', data.error ?? '暂不可领取低保');
+        return;
+      }
+      sfx.kofGuard();
+      showPredNotice('ok', `像素低保到账 +${data.bonus ?? 300} 像素币，继续翻盘！`);
+    } catch {
+      showPredNotice('err', '领取低保失败，请重试');
+    } finally {
+      setPredBusy(false);
+    }
+  }, [showPredNotice]);
+
+  const handleUpdateSpectatorProfile = useCallback(
+    async (nickname: string, avatar: AvatarId) => {
+      const activeToken = spectatorTokenRef.current;
+      if (!activeToken) return;
+      setPredBusy(true);
+      try {
+        const resp = await fetch('/api/spectator/profile', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'x-spectator-token': activeToken },
+          body: JSON.stringify({ token: activeToken, nickname, avatar }),
+        });
+        const data = (await resp.json()) as { error?: string; profile?: SpectatorProfile };
+        if (!resp.ok || !data.profile) {
+          showPredNotice('err', data.error ?? '保存昵称失败');
+          return;
+        }
+        setSpectatorProfile(data.profile);
+        showPredNotice('ok', `名片已更新为 ${data.profile.nickname}`);
+      } catch {
+        showPredNotice('err', '保存名片失败，请重试');
+      } finally {
+        setPredBusy(false);
+      }
+    },
+    [showPredNotice],
+  );
 
   useEffect(() => {
     try {
@@ -473,10 +672,19 @@ export const App: React.FC = () => {
       });
     });
 
+    s.on('prediction:update', (summary: MatchPredictionSummary) => {
+      setPredictionByGame((prev) => ({ ...prev, [summary.gameId]: summary }));
+    });
+
+    s.on('prediction:settled', (evt: PredictionSettlementEvent) => {
+      setLatestSettlement(evt);
+      void syncSpectatorSession();
+    });
+
     return () => {
       s.disconnect();
     };
-  }, []);
+  }, [syncSpectatorSession]);
 
   useEffect(() => {
     if (!socket) return;
@@ -575,6 +783,26 @@ export const App: React.FC = () => {
     for (const a of arenaList) map[a.gameId] = a.shortName;
     return map;
   }, [arenaList]);
+
+  const predictionTargetArena = useMemo(() => {
+    if (isArenaView && activeArena) return activeArena;
+    return arenaList.find((a) => a.phase === 'playing' && a.matchId) ?? arenaList[0] ?? null;
+  }, [isArenaView, activeArena, arenaList]);
+
+  useEffect(() => {
+    if (!predictionTargetArena?.gameId) return;
+    void fetchPredictionForGame(predictionTargetArena.gameId);
+  }, [predictionTargetArena?.gameId, predictionTargetArena?.matchId, predictionTargetArena?.phase, fetchPredictionForGame]);
+
+  const activePredictionSummary = predictionTargetArena
+    ? predictionByGame[predictionTargetArena.gameId] ?? null
+    : null;
+
+  const hasOpenBetOpportunity = useMemo(() => {
+    if (!activePredictionSummary || activePredictionSummary.status !== 'open') return false;
+    if (!spectatorProfile) return true;
+    return !spectatorProfile.recentBets.some((b) => b.matchId === activePredictionSummary.matchId);
+  }, [activePredictionSummary, spectatorProfile]);
 
   const discussionMessages = useMemo(() => {
     if (isArenaView && activeArena) {
@@ -1149,48 +1377,24 @@ export const App: React.FC = () => {
           )}
 
           {view === 'leaderboard' && (
-            <>
-              <div className="px-section-head">
-                <span className="px-section-title">
-                  <IconTrophy size={15} />
-                  <span>战力榜</span>
-                </span>
-                <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0} 局</span>
-              </div>
-              <div className="px-card" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-                <table className="lb-table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>选手</th>
-                      <th>ELO</th>
-                      <th>胜/负</th>
-                      <th>连胜</th>
-                      <th>Tokens</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(stats?.leaderboard ?? []).map((row, idx) => (
-                      <tr key={row.name}>
-                        <td>{idx + 1}</td>
-                        <td>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                            <PixelAvatar avatar={row.avatar} size={20} />
-                            {row.name}
-                          </span>
-                        </td>
-                        <td style={{ fontWeight: 700 }}>{row.elo}</td>
-                        <td>
-                          {row.wins}/{row.losses}
-                        </td>
-                        <td>{row.bestStreak}</td>
-                        <td>{formatTokens(row.tokensUsed)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+            <LeaderboardView
+              initialSubTab={leaderboardSubTab}
+              onSubTabChange={setLeaderboardSubTab}
+              totalMatches={stats?.totalMatches ?? 0}
+              players={stats?.leaderboard ?? []}
+              initialModels={stats?.modelLeaderboard ?? []}
+              predictors={stats?.predictorLeaderboard ?? []}
+              spectatorProfile={spectatorProfile}
+              gameList={arenaList.map((a) => ({ gameId: a.gameId, shortName: a.shortName }))}
+              onClaimCheckin={() => void handleClaimCheckin()}
+              onJumpToPredict={() => {
+                const live = arenaList.find((a) => a.phase === 'playing');
+                if (live) setView(live.gameId as ViewMode);
+                else setView('lobby');
+                setRightTab('predict');
+                setMobileShowDrawer(true);
+              }}
+            />
           )}
 
           {view === 'history' && (
@@ -2085,6 +2289,18 @@ export const App: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  className="px-btn gold sm mobile-drawer-toggle"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => {
+                    setRightTab('predict');
+                    setMobileShowDrawer(true);
+                  }}
+                >
+                  <IconCoin size={12} />
+                  <span>竞猜</span>
+                </button>
+                <button
+                  type="button"
                   className="px-btn subtle sm mobile-drawer-toggle"
                   style={{ flexShrink: 0 }}
                   onClick={() => setMobileShowDrawer((v) => !v)}
@@ -2112,16 +2328,25 @@ export const App: React.FC = () => {
               className={`side-tab ${rightTab === 'discussion' ? 'active' : ''}`}
               onClick={() => setRightTab('discussion')}
             >
-              <IconChat size={13} />
+              <IconChat size={12} />
               <span>观众讨论</span>
               <span className="side-tab-count">{discussionMessages.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`side-tab ${rightTab === 'predict' ? 'active' : ''}`}
+              onClick={() => setRightTab('predict')}
+            >
+              <IconCoin size={12} />
+              <span>吃瓜竞猜</span>
+              {hasOpenBetOpportunity && <span className="side-tab-dot" title="当前对局可押注" />}
             </button>
             <button
               type="button"
               className={`side-tab ${rightTab === 'stats' ? 'active' : ''}`}
               onClick={() => setRightTab('stats')}
             >
-              <IconTrophy size={13} />
+              <IconTrophy size={12} />
               <span>战报热力</span>
             </button>
           </div>
@@ -2135,6 +2360,25 @@ export const App: React.FC = () => {
               gameNames={gameNamesMap}
               onSelectGame={(gid) => setView(gid as ViewMode)}
               onOpenBenchModal={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'spectate' })}
+            />
+          ) : rightTab === 'predict' ? (
+            <PredictionPanel
+              activeArena={isArenaView ? activeArena : null}
+              allArenas={arenaList}
+              summary={activePredictionSummary}
+              profile={spectatorProfile}
+              latestSettlement={latestSettlement}
+              busy={predBusy}
+              notice={predNotice}
+              onPlaceBet={handlePlaceBet}
+              onClaimCheckin={handleClaimCheckin}
+              onClaimRescue={handleClaimRescue}
+              onUpdateProfile={handleUpdateSpectatorProfile}
+              onSelectGame={(gid) => setView(gid as ViewMode)}
+              onOpenPredictorLeaderboard={() => {
+                setLeaderboardSubTab('predictors');
+                setView('leaderboard');
+              }}
             />
           ) : (
             <>

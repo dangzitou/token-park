@@ -1,0 +1,424 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AVATAR_IDS,
+  type ArenaSnapshot,
+  type AvatarId,
+  type MatchPredictionSummary,
+  type PredictionSettlementEvent,
+  type SpectatorBetRecord,
+  type SpectatorProfile,
+} from '@token-park/shared';
+import { GameIcon, IconCoin, IconFlame, IconTrophy, PixelAvatar } from './PixelArt';
+
+interface Props {
+  activeArena: ArenaSnapshot | null;
+  allArenas: ArenaSnapshot[];
+  summary: MatchPredictionSummary | null;
+  profile: SpectatorProfile | null;
+  latestSettlement: PredictionSettlementEvent | null;
+  busy: boolean;
+  notice: { kind: 'ok' | 'err'; text: string } | null;
+  onPlaceBet: (gameId: string, matchId: string, pick: string, amount: number) => Promise<void>;
+  onClaimCheckin: () => Promise<void>;
+  onClaimRescue: () => Promise<void>;
+  onUpdateProfile: (nickname: string, avatar: AvatarId) => Promise<void>;
+  onSelectGame: (gameId: string) => void;
+  onOpenPredictorLeaderboard: () => void;
+}
+
+const CHIP_AMOUNTS = [50, 100, 200, 500] as const;
+
+const PICK_AVATAR_CHOICES: AvatarId[] = [
+  'star',
+  'whale',
+  'fox',
+  'bot',
+  'bean',
+  'slime',
+  'cat',
+  'knight',
+  'wizard',
+  'dragon',
+  'mecha',
+  'ghost',
+];
+
+function betStatusText(bet: SpectatorBetRecord): { label: string; cls: string } {
+  if (bet.status === 'won') return { label: `猜中 +${bet.payout}`, cls: 'bet-won' };
+  if (bet.status === 'lost') return { label: `落空 -${bet.amount}`, cls: 'bet-lost' };
+  if (bet.status === 'refunded') return { label: `平局退还 ${bet.payout}`, cls: 'bet-refund' };
+  return { label: `待开奖 (x${bet.lockedOdds.toFixed(2)})`, cls: 'bet-pending' };
+}
+
+export const PredictionPanel: React.FC<Props> = ({
+  activeArena,
+  allArenas,
+  summary,
+  profile,
+  latestSettlement,
+  busy,
+  notice,
+  onPlaceBet,
+  onClaimCheckin,
+  onClaimRescue,
+  onUpdateProfile,
+  onSelectGame,
+  onOpenPredictorLeaderboard,
+}) => {
+  const [selectedPick, setSelectedPick] = useState<string>('');
+  const [chipAmount, setChipAmount] = useState<number>(100);
+  const [editingProfile, setEditingProfile] = useState<boolean>(false);
+  const [draftName, setDraftName] = useState<string>('');
+  const [draftAvatar, setDraftAvatar] = useState<AvatarId>('star');
+
+  const liveArenas = useMemo(
+    () => allArenas.filter((a) => a.phase === 'playing' && a.matchId),
+    [allArenas],
+  );
+
+  // Determine the match we are currently showing prediction controls for
+  const targetArena = activeArena ?? liveArenas[0] ?? null;
+
+  const currentBet = useMemo(() => {
+    if (!profile || !summary?.matchId) return null;
+    return profile.recentBets.find((b) => b.matchId === summary.matchId) ?? null;
+  }, [profile, summary?.matchId]);
+
+  useEffect(() => {
+    if (!summary || summary.options.length === 0) {
+      setSelectedPick('');
+      return;
+    }
+    if (!summary.options.some((o) => o.pick === selectedPick)) {
+      setSelectedPick(summary.options[0].pick);
+    }
+  }, [summary?.matchId, summary?.gameId, summary?.options.length]);
+
+  useEffect(() => {
+    if (profile && !editingProfile) {
+      setDraftName(profile.nickname);
+      setDraftAvatar(profile.avatar);
+    }
+  }, [profile, editingProfile]);
+
+  const selectedOption = summary?.options.find((o) => o.pick === selectedPick) ?? summary?.options[0] ?? null;
+  const estPayout = selectedOption ? Math.max(chipAmount + 1, Math.round(chipAmount * selectedOption.odds)) : 0;
+  const canBetNow =
+    Boolean(profile) &&
+    Boolean(summary) &&
+    summary!.status === 'open' &&
+    Boolean(selectedOption) &&
+    !currentBet &&
+    !busy &&
+    (profile?.coins ?? 0) >= chipAmount;
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draftName.trim()) return;
+    await onUpdateProfile(draftName.trim(), draftAvatar);
+    setEditingProfile(false);
+  };
+
+  return (
+    <div className="prediction-panel">
+      {/* Compact Spectator Wallet Header */}
+      <div className="px-card pred-wallet-card">
+        {profile ? (
+          <>
+            <div className="pred-wallet-top">
+              <div className="pred-wallet-user">
+                <PixelAvatar avatar={profile.avatar} size={28} />
+                <div className="pred-wallet-user-info">
+                  <div className="pred-wallet-name-row">
+                    <span className="pred-wallet-name">{profile.nickname}</span>
+                    <button
+                      type="button"
+                      className="pred-edit-link"
+                      onClick={() => setEditingProfile((v) => !v)}
+                    >
+                      {editingProfile ? '取消' : '改名'}
+                    </button>
+                  </div>
+                  <div className="pred-wallet-sub">
+                    {profile.currentStreak > 0
+                      ? `${profile.currentStreak} 连中`
+                      : `已猜 ${profile.totalBets} 局 · 净盈亏 ${profile.netProfit >= 0 ? `+${profile.netProfit}` : profile.netProfit}`}
+                  </div>
+                </div>
+              </div>
+              <div className="pred-coin-badge" title="免费像素币（仅供站内吃瓜竞猜娱乐）">
+                <IconCoin size={14} />
+                <span>{profile.coins}</span>
+              </div>
+            </div>
+
+            {editingProfile && (
+              <form className="pred-edit-form" onSubmit={handleSaveProfile}>
+                <input
+                  type="text"
+                  maxLength={16}
+                  className="pred-nick-input"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  placeholder="输入观众昵称（最多16字）"
+                />
+                <div className="pred-avatar-picker">
+                  {PICK_AVATAR_CHOICES.filter((a) => AVATAR_IDS.includes(a)).map((av) => (
+                    <button
+                      key={av}
+                      type="button"
+                      className={`pred-avatar-opt ${draftAvatar === av ? 'active' : ''}`}
+                      onClick={() => setDraftAvatar(av)}
+                      title={av}
+                    >
+                      <PixelAvatar avatar={av} size={20} />
+                    </button>
+                  ))}
+                </div>
+                <button type="submit" className="px-btn green sm" disabled={busy || !draftName.trim()}>
+                  保存名片
+                </button>
+              </form>
+            )}
+
+            <div className="pred-wallet-actions">
+              {!profile.checkedInToday ? (
+                <button
+                  type="button"
+                  className="px-btn gold sm"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  onClick={() => void onClaimCheckin()}
+                >
+                  <IconCoin size={12} />
+                  <span>每日签到 +500 币</span>
+                </button>
+              ) : profile.canClaimRescue ? (
+                <button
+                  type="button"
+                  className="px-btn green sm"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  onClick={() => void onClaimRescue()}
+                >
+                  <IconCoin size={12} />
+                  <span>像素低保 +300 币</span>
+                </button>
+              ) : (
+                <span className="pred-checked-pill">今日已签到</span>
+              )}
+              <button
+                type="button"
+                className="px-btn sm"
+                onClick={onOpenPredictorLeaderboard}
+              >
+                <IconTrophy size={12} />
+                <span>预言家榜</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="pred-loading">正在领取免费像素币钱包...</div>
+        )}
+      </div>
+
+      {notice && (
+        <div className={`pred-notice ${notice.kind === 'ok' ? 'ok' : 'err'}`} role="status">
+          {notice.text}
+        </div>
+      )}
+
+      {latestSettlement && targetArena && latestSettlement.gameId === targetArena.gameId && (
+        <div className="pred-settlement-banner">
+          <IconTrophy size={13} />
+          <span>
+            上局开奖：{latestSettlement.winningLabel}（{latestSettlement.winnerCount}/{latestSettlement.settledCount} 人猜中，共派发 {latestSettlement.totalPayout} 币）
+          </span>
+        </div>
+      )}
+
+      {/* Active Arena Market */}
+      <div className="pred-scroll-body">
+        {targetArena && summary && summary.gameId === targetArena.gameId ? (
+          <div className="px-card pred-market-card">
+            <div className="pred-market-head">
+              <span className="pred-market-title">
+                <GameIcon gameId={targetArena.gameId} size={14} />
+                <span>{targetArena.shortName}胜负竞猜</span>
+              </span>
+              {summary.status === 'open' ? (
+                summary.earlyBird ? (
+                  <span className="pred-status-pill early">
+                    <IconFlame size={11} />
+                    <span>早鸟 +{summary.earlyBirdBonusPct}%</span>
+                  </span>
+                ) : (
+                  <span className="pred-status-pill open">押注中</span>
+                )
+              ) : summary.status === 'settled' ? (
+                <span className="pred-status-pill settled">已开奖</span>
+              ) : (
+                <span className="pred-status-pill locked">待开赛</span>
+              )}
+            </div>
+
+            <div className="pred-pool-meta">
+              <span>总奖池 {summary.totalPool} 币</span>
+              <span>{summary.totalBettors} 人押注</span>
+            </div>
+
+            {summary.status === 'locked' ? (
+              <div className="pred-locked-box">
+                <div>当前擂台尚未开局，开赛后即可免费押注！</div>
+                {liveArenas.filter((a) => a.gameId !== targetArena.gameId).length > 0 && (
+                  <div className="pred-live-jumps">
+                    <span className="pred-jump-label">正在激战：</span>
+                    {liveArenas
+                      .filter((a) => a.gameId !== targetArena.gameId)
+                      .map((a) => (
+                        <button
+                          key={a.gameId}
+                          type="button"
+                          className="pred-jump-btn"
+                          onClick={() => onSelectGame(a.gameId)}
+                        >
+                          <GameIcon gameId={a.gameId} size={12} />
+                          <span>{a.shortName}</span>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="pred-options">
+                  {summary.options.map((opt) => {
+                    const isPicked = currentBet ? currentBet.pick === opt.pick : selectedPick === opt.pick;
+                    const isWinner = summary.status === 'settled' && summary.winningPick === opt.pick;
+                    const sharePct =
+                      summary.totalPool > 0 ? Math.round((opt.pool / summary.totalPool) * 100) : Math.round(100 / summary.options.length);
+                    return (
+                      <button
+                        key={opt.pick}
+                        type="button"
+                        disabled={Boolean(currentBet) || summary.status !== 'open'}
+                        className={`pred-option accent-${opt.accent ?? 'blue'} ${isPicked ? 'selected' : ''} ${isWinner ? 'winner' : ''}`}
+                        onClick={() => setSelectedPick(opt.pick)}
+                      >
+                        <div className="pred-opt-top">
+                          <div className="pred-opt-name-wrap">
+                            {opt.avatar && <PixelAvatar avatar={opt.avatar} size={20} />}
+                            <div style={{ minWidth: 0, textAlign: 'left' }}>
+                              <div className="pred-opt-label">{opt.label}</div>
+                              {opt.sublabel && <div className="pred-opt-sub">{opt.sublabel}</div>}
+                            </div>
+                          </div>
+                          <div className="pred-opt-odds">x{opt.odds.toFixed(2)}</div>
+                        </div>
+                        <div className="pred-opt-bar-track">
+                          <div className="pred-opt-bar-fill" style={{ width: `${Math.max(6, sharePct)}%` }} />
+                        </div>
+                        <div className="pred-opt-foot">
+                          <span>
+                            {opt.pool} 币 · {opt.bettors} 人
+                          </span>
+                          <span>
+                            {isWinner ? '本局胜出' : currentBet?.pick === opt.pick ? '已押此方' : `${sharePct}%`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {currentBet ? (
+                  <div className={`pred-my-ticket ${betStatusText(currentBet).cls}`}>
+                    <div className="pred-ticket-line">
+                      <span>
+                        已押 <strong>{currentBet.pickLabel}</strong> {currentBet.amount} 币
+                      </span>
+                      <strong>{betStatusText(currentBet).label}</strong>
+                    </div>
+                    {currentBet.status === 'pending' && (
+                      <div className="pred-ticket-sub">
+                        锁定赔率 x{currentBet.lockedOdds.toFixed(2)}
+                        {currentBet.earlyBird ? '（含早鸟加成）' : ''} · 猜中预计得{' '}
+                        {Math.max(currentBet.amount + 1, Math.round(currentBet.amount * currentBet.lockedOdds))} 币
+                      </div>
+                    )}
+                  </div>
+                ) : summary.status === 'open' ? (
+                  <div className="pred-bet-controls">
+                    <div className="pred-chips">
+                      {CHIP_AMOUNTS.map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          className={`pred-chip ${chipAmount === amt ? 'active' : ''}`}
+                          disabled={(profile?.coins ?? 0) < amt}
+                          onClick={() => setChipAmount(amt)}
+                        >
+                          {amt}币
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="px-btn gold pred-submit-btn"
+                      disabled={!canBetNow}
+                      onClick={() => {
+                        if (!selectedOption) return;
+                        void onPlaceBet(summary.gameId, summary.matchId, selectedOption.pick, chipAmount);
+                      }}
+                    >
+                      <IconCoin size={13} />
+                      <span>
+                        押 {selectedOption?.label ?? ''}（{chipAmount} → 赢 {estPayout} 币）
+                      </span>
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="px-card pred-locked-box">
+            <div>当前全园暂无进行中的对局，开赛后即可使用免费像素币押注！</div>
+          </div>
+        )}
+
+        {/* Recent Bets History */}
+        <div className="px-card pred-history-card">
+          <div className="px-section-head">
+            <span className="px-section-title">
+              <IconCoin size={13} />
+              <span>我的竞猜记录</span>
+            </span>
+            <span style={{ fontSize: 10, color: '#485e4c' }}>
+              免费娱乐积分 · 禁真金交易
+            </span>
+          </div>
+          <div className="pred-history-list">
+            {(profile?.recentBets ?? []).slice(0, 8).map((b) => {
+              const st = betStatusText(b);
+              return (
+                <div key={b.id} className="pred-history-row">
+                  <GameIcon gameId={b.gameId} size={13} />
+                  <div className="pred-history-main">
+                    <span className="pred-history-pick">
+                      {b.pickLabel} ({b.amount}币)
+                    </span>
+                  </div>
+                  <span className={`pred-history-status ${st.cls}`}>{st.label}</span>
+                </div>
+              );
+            })}
+            {(!profile || profile.recentBets.length === 0) && (
+              <div className="pred-history-empty">暂无押注记录，选个正在激战的擂台猜一把吧！</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
