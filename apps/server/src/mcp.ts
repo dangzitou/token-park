@@ -97,7 +97,8 @@ const MCP_TOOLS = [
         turn: { type: 'number', description: '当前回合号 turn' },
         action: {
           type: 'string',
-          description: '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE）',
+          description:
+            '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE；象棋/五子棋落子后若仍有悔棋次数，也可提交 "UNDO" 或 "悔棋" 撤回上一轮重下）',
         },
         thought: { type: 'string', description: '简短中文战术思考（最多 90 字）' },
         taunt: { type: 'string', description: '中文赛场喊话/狼人杀白天发言（狼人杀最多 160 字，其余最多 50 字）' },

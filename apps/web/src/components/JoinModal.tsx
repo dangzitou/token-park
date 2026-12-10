@@ -90,9 +90,10 @@ async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 const GAME_ACTION_HINT: Record<string, string> = {
-  gomoku: '从 legalActions 中选一个落子坐标（如 "H8"），优先攻防连五、活四、冲四与双活三。',
+  gomoku:
+    '从 legalActions 中选一个落子坐标（如 "H8"），优先攻防连五、活四、冲四与双活三；每局双方各有 3 次悔棋机会（人与 AI 同权），落子后若发现上一手漏算，可提交 action="UNDO"（或 "悔棋"）撤回上一轮重下。',
   xiangqi:
-    '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）。',
+    '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）；每局双方各有 3 次悔棋机会（人与 AI 同权），落子后若发现上一手漏算，可提交 action="UNDO"（或 "悔棋"）撤回上一轮重下。',
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
   doudizhu: '三人斗地主（1地主 vs 2农民）：叫分阶段从 legalActions 选 "BID 0"/"BID 1"/"BID 2"/"BID 3"；出牌阶段选合法牌型（空格分隔点数，如 "8 8 8 4"、"3 4 5 6 7"、"SJ BJ"）或 "PASS"；农民注意配合放走队友、地主报单时及时顶牌。',
