@@ -430,4 +430,86 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     // Clean up HTTP agent
     await server.app.inject({ method: 'POST', url: '/api/agent/leave', payload: { token: joinBody.token } });
   }, 20_000);
+
+  it('supports optional guest account binding (+200 bonus), protected nicknames, and cross-device login recovery', async () => {
+    // 1. Guest A starts with 1000 coins
+    const guestA = (
+      await server.app.inject({ method: 'POST', url: '/api/spectator/session', payload: {} })
+    ).json() as { profile: SpectatorProfile };
+    expect(guestA.profile.coins).toBe(1000);
+    expect(guestA.profile.isRegistered).toBe(false);
+
+    // 2. Short password rejected
+    const badPw = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/register',
+      headers: { 'x-spectator-token': guestA.profile.token },
+      payload: { username: '像素棋迷王', password: '123' },
+    });
+    expect(badPw.statusCode).toBe(400);
+
+    // 3. Bind account → keeps wallet, grants one-time +200 bonus, marks isRegistered = true
+    const bindRes = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/register',
+      headers: { 'x-spectator-token': guestA.profile.token },
+      payload: { username: '像素棋迷王', password: 'secret-pass-42' },
+    });
+    expect(bindRes.statusCode).toBe(200);
+    const bound = bindRes.json() as { ok: boolean; bonus: number; profile: SpectatorProfile };
+    expect(bound.ok).toBe(true);
+    expect(bound.bonus).toBe(200);
+    expect(bound.profile.coins).toBe(1200);
+    expect(bound.profile.isRegistered).toBe(true);
+    expect(bound.profile.nickname).toBe('像素棋迷王');
+
+    // Re-binding same wallet is rejected (prevents infinite +200 farming)
+    const rebindRes = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/register',
+      headers: { 'x-spectator-token': guestA.profile.token },
+      payload: { username: '换个名字', password: 'secret-pass-99' },
+    });
+    expect(rebindRes.statusCode).toBe(400);
+
+    // 4. Another guest CANNOT steal the protected nickname via rename or register
+    const guestB = (
+      await server.app.inject({ method: 'POST', url: '/api/spectator/session', payload: {} })
+    ).json() as { profile: SpectatorProfile };
+    const stealNick = await server.app.inject({
+      method: 'PATCH',
+      url: '/api/spectator/profile',
+      headers: { 'x-spectator-token': guestB.profile.token },
+      payload: { nickname: '像素棋迷王' },
+    });
+    expect(stealNick.statusCode).toBe(409);
+
+    const stealReg = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/register',
+      headers: { 'x-spectator-token': guestB.profile.token },
+      payload: { username: '像素棋迷王', password: 'other-password' },
+    });
+    expect(stealReg.statusCode).toBe(400);
+
+    // 5. Cross-device login: wrong password rejected (401), right password restores original token & 1200 coins!
+    const wrongLogin = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/login',
+      payload: { username: '像素棋迷王', password: 'wrong-password' },
+    });
+    expect(wrongLogin.statusCode).toBe(401);
+
+    const goodLogin = await server.app.inject({
+      method: 'POST',
+      url: '/api/spectator/login',
+      payload: { username: '像素棋迷王', password: 'secret-pass-42' },
+    });
+    expect(goodLogin.statusCode).toBe(200);
+    const logged = goodLogin.json() as { ok: boolean; profile: SpectatorProfile };
+    expect(logged.ok).toBe(true);
+    expect(logged.profile.token).toBe(guestA.profile.token);
+    expect(logged.profile.coins).toBe(1200);
+    expect(logged.profile.isRegistered).toBe(true);
+  });
 });

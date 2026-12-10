@@ -412,6 +412,7 @@ export const LeaderboardView: React.FC<Props> = ({
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
                             <PixelAvatar avatar={row.avatar} size={20} />
                             <span>{row.nickname}</span>
+                            {row.isRegistered && <span className="pred-verified-badge">认证</span>}
                             {isMe && <span className="self-me-tag">我</span>}
                           </span>
                         </td>

@@ -471,6 +471,8 @@ export interface SpectatorProfile {
   token: string;
   spectatorId: string;
   nickname: string;
+  username?: string | null;
+  isRegistered?: boolean;
   avatar: AvatarId;
   coins: number;
   totalBets: number;
@@ -489,6 +491,7 @@ export interface PredictorLeaderboardRow {
   spectatorId: string;
   nickname: string;
   avatar: AvatarId;
+  isRegistered?: boolean;
   coins: number;
   totalBets: number;
   wonBets: number;

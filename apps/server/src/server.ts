@@ -1021,6 +1021,37 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     return { predictors: db.getPredictorLeaderboard(limit) };
   });
 
+  const spectatorRateBuckets = new Map<string, number[]>();
+
+  function getClientIp(req: { headers: Record<string, unknown>; ip?: string }): string {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      return xff.split(',')[0]!.trim();
+    }
+    return String(req.ip ?? 'unknown');
+  }
+
+  function allowIpAction(bucketKey: string, ip: string, maxCount: number, windowMs: number, bypassLocal = false): boolean {
+    if (bypassLocal && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')) {
+      return true;
+    }
+    const now = Date.now();
+    const key = `${bucketKey}:${ip}`;
+    const list = (spectatorRateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+    if (list.length >= maxCount) {
+      spectatorRateBuckets.set(key, list);
+      return false;
+    }
+    list.push(now);
+    spectatorRateBuckets.set(key, list);
+    if (spectatorRateBuckets.size > 2000) {
+      for (const [k, v] of spectatorRateBuckets.entries()) {
+        if (v.length === 0 || now - v[v.length - 1]! > 3600_000) spectatorRateBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+
   function readSpectatorToken(req: { headers: Record<string, unknown>; body?: unknown; query?: unknown }): string {
     const hdr = req.headers['x-spectator-token'];
     if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
@@ -1039,8 +1070,53 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       if (rawNick && isGarbledText(rawNick, { strictName: true })) {
         return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
       }
+      const existing = token ? db.getSpectatorProfile(token) : null;
+      if (!existing) {
+        const ip = getClientIp(req);
+        if (!allowIpAction('guest_create', ip, 8, 60 * 60 * 1000, true)) {
+          return reply.code(429).send({
+            error: '当前网络短时间内创建游客钱包过多，请稍后再试或使用已绑定账号登录',
+          });
+        }
+      }
       const profile = db.ensureSpectator(token || undefined, rawNick, req.body?.avatar);
       return { profile };
+    },
+  );
+
+  app.post<{ Body: { token?: string; username?: string; password?: string } }>(
+    '/api/spectator/register',
+    async (req, reply) => {
+      const token = readSpectatorToken(req);
+      if (!token) return reply.code(400).send({ ok: false, error: '缺少观众凭证 token' });
+      const ip = getClientIp(req);
+      if (!allowIpAction('spec_register', ip, 6, 10 * 60 * 1000, true)) {
+        return reply.code(429).send({ ok: false, error: '操作过于频繁，请稍后再试' });
+      }
+      const username = typeof req.body?.username === 'string' ? req.body.username : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (isGarbledText(username, { strictName: true })) {
+        return reply.code(400).send({ ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
+      }
+      const res = db.registerSpectatorAccount(token, username, password);
+      if (!res.ok) return reply.code(400).send(res);
+      broadcastGlobalStats();
+      return res;
+    },
+  );
+
+  app.post<{ Body: { username?: string; password?: string } }>(
+    '/api/spectator/login',
+    async (req, reply) => {
+      const ip = getClientIp(req);
+      if (!allowIpAction('spec_login', ip, 12, 5 * 60 * 1000, true)) {
+        return reply.code(429).send({ ok: false, error: '登录尝试过于频繁，请 5 分钟后再试' });
+      }
+      const username = typeof req.body?.username === 'string' ? req.body.username : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const res = db.loginSpectatorAccount(username, password);
+      if (!res.ok) return reply.code(401).send(res);
+      return res;
     },
   );
 
@@ -1059,13 +1135,16 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
           return reply.code(400).send({ error: '昵称不能为空' });
         }
       }
-      const profile = db.updateSpectatorProfile(token, {
+      const updated = db.updateSpectatorProfile(token, {
         nickname: rawNick,
         avatar: req.body?.avatar,
       });
-      if (!profile) return reply.code(404).send({ error: '观众档案不存在' });
+      if (!updated.ok) {
+        const status = updated.profile ? 409 : 404;
+        return reply.code(status).send({ error: updated.error ?? '更新名片失败' });
+      }
       broadcastGlobalStats();
-      return { profile };
+      return { profile: updated.profile };
     },
   );
 

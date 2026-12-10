@@ -8,7 +8,7 @@ import {
   type SpectatorBetRecord,
   type SpectatorProfile,
 } from '@token-park/shared';
-import { GameIcon, IconCoin, IconFlame, IconTrophy, PixelAvatar } from './PixelArt';
+import { GameIcon, IconCoin, IconFlame, IconLock, IconTrophy, PixelAvatar } from './PixelArt';
 
 interface Props {
   activeArena: ArenaSnapshot | null;
@@ -22,6 +22,9 @@ interface Props {
   onClaimCheckin: () => Promise<void>;
   onClaimRescue: () => Promise<void>;
   onUpdateProfile: (nickname: string, avatar: AvatarId) => Promise<void>;
+  onRegisterAccount: (username: string, password: string) => Promise<boolean>;
+  onLoginAccount: (username: string, password: string) => Promise<boolean>;
+  onLogoutAccount: () => Promise<void>;
   onSelectGame: (gameId: string) => void;
   onOpenPredictorLeaderboard: () => void;
 }
@@ -62,14 +65,19 @@ export const PredictionPanel: React.FC<Props> = ({
   onClaimCheckin,
   onClaimRescue,
   onUpdateProfile,
+  onRegisterAccount,
+  onLoginAccount,
+  onLogoutAccount,
   onSelectGame,
   onOpenPredictorLeaderboard,
 }) => {
   const [selectedPick, setSelectedPick] = useState<string>('');
   const [chipAmount, setChipAmount] = useState<number>(100);
-  const [editingProfile, setEditingProfile] = useState<boolean>(false);
+  const [walletMode, setWalletMode] = useState<'none' | 'edit' | 'bind' | 'login'>('none');
   const [draftName, setDraftName] = useState<string>('');
   const [draftAvatar, setDraftAvatar] = useState<AvatarId>('star');
+  const [authUsername, setAuthUsername] = useState<string>('');
+  const [authPassword, setAuthPassword] = useState<string>('');
 
   const liveArenas = useMemo(
     () => allArenas.filter((a) => a.phase === 'playing' && a.matchId),
@@ -95,11 +103,11 @@ export const PredictionPanel: React.FC<Props> = ({
   }, [summary?.matchId, summary?.gameId, summary?.options.length]);
 
   useEffect(() => {
-    if (profile && !editingProfile) {
+    if (profile && walletMode === 'none') {
       setDraftName(profile.nickname);
       setDraftAvatar(profile.avatar);
     }
-  }, [profile, editingProfile]);
+  }, [profile, walletMode]);
 
   const selectedOption = summary?.options.find((o) => o.pick === selectedPick) ?? summary?.options[0] ?? null;
   const estPayout = selectedOption ? Math.max(chipAmount + 1, Math.round(chipAmount * selectedOption.odds)) : 0;
@@ -116,7 +124,27 @@ export const PredictionPanel: React.FC<Props> = ({
     e.preventDefault();
     if (!draftName.trim()) return;
     await onUpdateProfile(draftName.trim(), draftAvatar);
-    setEditingProfile(false);
+    setWalletMode('none');
+  };
+
+  const handleSubmitBind = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUsername.trim() || !authPassword.trim()) return;
+    const ok = await onRegisterAccount(authUsername.trim(), authPassword.trim());
+    if (ok) {
+      setAuthPassword('');
+      setWalletMode('none');
+    }
+  };
+
+  const handleSubmitLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUsername.trim() || !authPassword.trim()) return;
+    const ok = await onLoginAccount(authUsername.trim(), authPassword.trim());
+    if (ok) {
+      setAuthPassword('');
+      setWalletMode('none');
+    }
   };
 
   return (
@@ -131,12 +159,17 @@ export const PredictionPanel: React.FC<Props> = ({
                 <div className="pred-wallet-user-info">
                   <div className="pred-wallet-name-row">
                     <span className="pred-wallet-name">{profile.nickname}</span>
+                    {profile.isRegistered && (
+                      <span className="pred-verified-badge" title={`已绑定专属账号：${profile.username ?? profile.nickname}`}>
+                        认证
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="pred-edit-link"
-                      onClick={() => setEditingProfile((v) => !v)}
+                      onClick={() => setWalletMode((m) => (m === 'edit' ? 'none' : 'edit'))}
                     >
-                      {editingProfile ? '取消' : '改名'}
+                      {walletMode === 'edit' ? '收起' : '改名'}
                     </button>
                   </div>
                   <div className="pred-wallet-sub">
@@ -152,7 +185,7 @@ export const PredictionPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            {editingProfile && (
+            {walletMode === 'edit' && (
               <form className="pred-edit-form" onSubmit={handleSaveProfile}>
                 <input
                   type="text"
@@ -178,6 +211,84 @@ export const PredictionPanel: React.FC<Props> = ({
                 <button type="submit" className="px-btn green sm" disabled={busy || !draftName.trim()}>
                   保存名片
                 </button>
+              </form>
+            )}
+
+            {walletMode === 'bind' && (
+              <form className="pred-edit-form" onSubmit={handleSubmitBind}>
+                <div className="pred-auth-hint">
+                  绑定专属昵称与口令：锁定昵称防冒充，换手机/电脑随时登录恢复像素币，首次绑定立送 +200 币！
+                </div>
+                <input
+                  type="text"
+                  maxLength={16}
+                  className="pred-nick-input"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="设置专属昵称（2~16字）"
+                  autoComplete="username"
+                />
+                <input
+                  type="password"
+                  maxLength={64}
+                  className="pred-nick-input"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="设置登录口令（4~64位）"
+                  autoComplete="new-password"
+                />
+                <div className="pred-auth-btn-row">
+                  <button
+                    type="submit"
+                    className="px-btn gold sm"
+                    style={{ flex: 1 }}
+                    disabled={busy || authUsername.trim().length < 2 || authPassword.trim().length < 4}
+                  >
+                    确认绑定 (+200币)
+                  </button>
+                  <button type="button" className="px-btn sm" onClick={() => setWalletMode('none')}>
+                    取消
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {walletMode === 'login' && (
+              <form className="pred-edit-form" onSubmit={handleSubmitLogin}>
+                <div className="pred-auth-hint">
+                  输入已绑定的专属昵称与口令，立刻同步你在其他设备的像素币与预言家战绩。
+                </div>
+                <input
+                  type="text"
+                  maxLength={16}
+                  className="pred-nick-input"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="已绑定的专属昵称"
+                  autoComplete="username"
+                />
+                <input
+                  type="password"
+                  maxLength={64}
+                  className="pred-nick-input"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="登录口令"
+                  autoComplete="current-password"
+                />
+                <div className="pred-auth-btn-row">
+                  <button
+                    type="submit"
+                    className="px-btn green sm"
+                    style={{ flex: 1 }}
+                    disabled={busy || !authUsername.trim() || !authPassword.trim()}
+                  >
+                    登录恢复钱包
+                  </button>
+                  <button type="button" className="px-btn sm" onClick={() => setWalletMode('none')}>
+                    取消
+                  </button>
+                </div>
               </form>
             )}
 
@@ -215,6 +326,67 @@ export const PredictionPanel: React.FC<Props> = ({
                 <IconTrophy size={12} />
                 <span>预言家榜</span>
               </button>
+            </div>
+
+            <div className="pred-account-bar">
+              {!profile.isRegistered ? (
+                <>
+                  <button
+                    type="button"
+                    className={`pred-account-btn primary ${walletMode === 'bind' ? 'active' : ''}`}
+                    onClick={() => {
+                      if (walletMode !== 'bind') {
+                        setAuthUsername(profile.nickname.startsWith('吃瓜观众#') ? '' : profile.nickname);
+                        setAuthPassword('');
+                      }
+                      setWalletMode((m) => (m === 'bind' ? 'none' : 'bind'));
+                    }}
+                  >
+                    <IconLock size={11} />
+                    <span>绑定防丢币 +200</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`pred-account-btn ${walletMode === 'login' ? 'active' : ''}`}
+                    onClick={() => {
+                      if (walletMode !== 'login') {
+                        setAuthUsername('');
+                        setAuthPassword('');
+                      }
+                      setWalletMode((m) => (m === 'login' ? 'none' : 'login'));
+                    }}
+                  >
+                    换机登录
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="pred-account-status">
+                    <IconLock size={11} />
+                    <span>已防丢保护 · 跨设备可登录</span>
+                  </span>
+                  <div className="pred-account-links">
+                    <button
+                      type="button"
+                      className="pred-edit-link"
+                      onClick={() => {
+                        setAuthUsername('');
+                        setAuthPassword('');
+                        setWalletMode((m) => (m === 'login' ? 'none' : 'login'));
+                      }}
+                    >
+                      切换账号
+                    </button>
+                    <button
+                      type="button"
+                      className="pred-edit-link"
+                      onClick={() => void onLogoutAccount()}
+                    >
+                      退出
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </>
         ) : (

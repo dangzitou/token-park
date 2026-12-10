@@ -487,6 +487,91 @@ export const App: React.FC = () => {
     [showPredNotice],
   );
 
+  const handleRegisterSpectator = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      const activeToken = spectatorTokenRef.current;
+      if (!activeToken) return false;
+      setPredBusy(true);
+      try {
+        const resp = await fetch('/api/spectator/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-spectator-token': activeToken },
+          body: JSON.stringify({ token: activeToken, username, password }),
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          bonus?: number;
+          error?: string;
+          profile?: SpectatorProfile;
+        };
+        if (!resp.ok || !data.ok || !data.profile) {
+          showPredNotice('err', data.error ?? '绑定失败，请重试');
+          return false;
+        }
+        setSpectatorProfile(data.profile);
+        sfx.coin();
+        showPredNotice(
+          'ok',
+          data.bonus
+            ? `专属账号绑定成功！已送 +${data.bonus} 像素币，换设备可随时登录`
+            : '专属账号绑定成功！换设备可随时登录',
+        );
+        return true;
+      } catch {
+        showPredNotice('err', '网络异常，绑定未完成');
+        return false;
+      } finally {
+        setPredBusy(false);
+      }
+    },
+    [showPredNotice],
+  );
+
+  const handleLoginSpectator = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      setPredBusy(true);
+      try {
+        const resp = await fetch('/api/spectator/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; error?: string; profile?: SpectatorProfile };
+        if (!resp.ok || !data.ok || !data.profile) {
+          showPredNotice('err', data.error ?? '账号或口令不正确');
+          return false;
+        }
+        spectatorTokenRef.current = data.profile.token;
+        try {
+          window.localStorage.setItem(SPECTATOR_TOKEN_STORAGE_KEY, data.profile.token);
+        } catch {
+          // ignore
+        }
+        setSpectatorProfile(data.profile);
+        sfx.coin();
+        showPredNotice('ok', `欢迎回来，${data.profile.nickname}！已恢复 ${data.profile.coins} 像素币`);
+        return true;
+      } catch {
+        showPredNotice('err', '网络异常，登录失败');
+        return false;
+      } finally {
+        setPredBusy(false);
+      }
+    },
+    [showPredNotice],
+  );
+
+  const handleLogoutSpectator = useCallback(async () => {
+    spectatorTokenRef.current = '';
+    try {
+      window.localStorage.removeItem(SPECTATOR_TOKEN_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    await syncSpectatorSession();
+    showPredNotice('ok', '已退出登录并切回新游客钱包（原账号资产已安全保存）');
+  }, [syncSpectatorSession, showPredNotice]);
+
   useEffect(() => {
     try {
       window.sessionStorage.setItem(MY_BENCH_STORAGE_KEY, JSON.stringify(myBenchSeats));
@@ -2409,6 +2494,9 @@ export const App: React.FC = () => {
               onClaimCheckin={handleClaimCheckin}
               onClaimRescue={handleClaimRescue}
               onUpdateProfile={handleUpdateSpectatorProfile}
+              onRegisterAccount={handleRegisterSpectator}
+              onLoginAccount={handleLoginSpectator}
+              onLogoutAccount={handleLogoutSpectator}
               onSelectGame={(gid) => setView(gid as ViewMode)}
               onOpenPredictorLeaderboard={() => {
                 setLeaderboardSubTab('predictors');

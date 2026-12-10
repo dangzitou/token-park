@@ -62,10 +62,28 @@ const SIDE_ORDER: Record<Side, number> = {
 
 const INITIAL_SPECTATOR_COINS = 1000;
 const DAILY_CHECKIN_BONUS = 500;
+const REGISTER_BIND_BONUS = 200;
 const BANKRUPTCY_RESCUE_THRESHOLD = 100;
 const BANKRUPTCY_RESCUE_BONUS = 300;
 const MIN_BET_AMOUNT = 10;
 const MAX_BET_AMOUNT = 500;
+
+function hashSpectatorPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifySpectatorPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const actual = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
 
 function getBeijingDateKey(nowMs = Date.now()): string {
   const shifted = new Date(nowMs + 8 * 60 * 60 * 1000);
@@ -237,6 +255,20 @@ export class ParkDatabase {
         }
       }
     }
+
+    const specCols = new Set(
+      (this.db.prepare('PRAGMA table_info(spectators)').all() as Record<string, unknown>[]).map((c) => String(c.name)),
+    );
+    if (!specCols.has('username')) {
+      this.db.exec("ALTER TABLE spectators ADD COLUMN username TEXT NOT NULL DEFAULT '';");
+    }
+    if (!specCols.has('password_hash')) {
+      this.db.exec("ALTER TABLE spectators ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';");
+    }
+    if (!specCols.has('claimed_at')) {
+      this.db.exec('ALTER TABLE spectators ADD COLUMN claimed_at INTEGER;');
+    }
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_spectators_username ON spectators(username) WHERE username != '';");
   }
 
   private ensurePlayer(name: string, modelLabel: string, avatar: AvatarId): LeaderboardRow {
@@ -1161,10 +1193,15 @@ export class ParkDatabase {
       )
       .all(token) as Record<string, unknown>[];
 
+    const rawUsername = String(row.username ?? '').trim();
+    const isRegistered = Boolean(String(row.password_hash ?? '').trim() && rawUsername);
+
     return {
       token,
       spectatorId: String(row.spectator_id),
       nickname: String(row.nickname),
+      username: isRegistered ? rawUsername : null,
+      isRegistered,
       avatar: resolveAvatarId(row.avatar, 'star'),
       coins,
       totalBets,
@@ -1221,21 +1258,124 @@ export class ParkDatabase {
   updateSpectatorProfile(
     token: string,
     updates: { nickname?: string; avatar?: AvatarId },
-  ): SpectatorProfile | null {
+  ): { ok: boolean; error?: string; profile: SpectatorProfile | null } {
     const existing = this.db
       .prepare('SELECT * FROM spectators WHERE token = ?')
       .get(token) as Record<string, unknown> | undefined;
-    if (!existing) return null;
+    if (!existing) return { ok: false, error: '观众档案不存在', profile: null };
 
     const nextNick = updates.nickname !== undefined ? sanitizePublicText(updates.nickname, 16) : String(existing.nickname);
     const finalNick = nextNick || String(existing.nickname);
+
+    // Prevent claiming another registered user's protected nickname
+    if (updates.nickname !== undefined) {
+      const conflict = this.db
+        .prepare("SELECT token FROM spectators WHERE username = ? AND username != '' AND token != ?")
+        .get(finalNick.toLowerCase(), token) as Record<string, unknown> | undefined;
+      if (conflict) {
+        return {
+          ok: false,
+          error: '该昵称已被认证观众绑定保护，请换一个昵称',
+          profile: this.buildSpectatorProfile(existing),
+        };
+      }
+    }
+
     const nextAvatar = updates.avatar !== undefined ? resolveAvatarId(updates.avatar, 'star') : resolveAvatarId(existing.avatar, 'star');
 
     this.db
       .prepare('UPDATE spectators SET nickname = ?, avatar = ?, updated_at = ? WHERE token = ?')
       .run(finalNick, nextAvatar, Date.now(), token);
 
-    return this.getSpectatorProfile(token);
+    return { ok: true, profile: this.getSpectatorProfile(token) };
+  }
+
+  registerSpectatorAccount(
+    token: string,
+    rawUsername: string,
+    rawPassword: string,
+  ): { ok: boolean; bonus: number; error?: string; profile: SpectatorProfile | null } {
+    const cleanName = sanitizePublicText(rawUsername, 16);
+    if (!cleanName || Array.from(cleanName).length < 2) {
+      return { ok: false, bonus: 0, error: '专属昵称至少需要 2 个字符', profile: this.getSpectatorProfile(token) };
+    }
+    const password = rawPassword.trim();
+    if (password.length < 4 || password.length > 64) {
+      return { ok: false, bonus: 0, error: '登录口令长度需为 4 ~ 64 位', profile: this.getSpectatorProfile(token) };
+    }
+
+    const usernameKey = cleanName.toLowerCase();
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT * FROM spectators WHERE token = ?')
+        .get(token) as Record<string, unknown> | undefined;
+      if (!existing) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, bonus: 0, error: '观众钱包尚未初始化，请刷新重试', profile: null };
+      }
+      if (String(existing.password_hash ?? '').trim()) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          bonus: 0,
+          error: '当前钱包已经绑定过专属账号口令了',
+          profile: this.buildSpectatorProfile(existing),
+        };
+      }
+
+      const conflict = this.db
+        .prepare("SELECT token FROM spectators WHERE username = ? AND username != '' AND token != ?")
+        .get(usernameKey, token) as Record<string, unknown> | undefined;
+      if (conflict) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          bonus: 0,
+          error: '该专属昵称已被占用，请换一个或直接点击「已有账号登录」',
+          profile: this.buildSpectatorProfile(existing),
+        };
+      }
+
+      const bonus = existing.claimed_at == null ? REGISTER_BIND_BONUS : 0;
+      const passwordHash = hashSpectatorPassword(password);
+      this.db
+        .prepare(
+          `UPDATE spectators
+           SET username = ?, nickname = ?, password_hash = ?, coins = coins + ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ?
+           WHERE token = ?`,
+        )
+        .run(usernameKey, cleanName, passwordHash, bonus, now, now, token);
+
+      this.db.exec('COMMIT');
+      return { ok: true, bonus, profile: this.getSpectatorProfile(token) };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  loginSpectatorAccount(
+    rawUsername: string,
+    rawPassword: string,
+  ): { ok: boolean; error?: string; profile: SpectatorProfile | null } {
+    const cleanName = sanitizePublicText(rawUsername, 16);
+    const password = rawPassword.trim();
+    if (!cleanName || !password) {
+      return { ok: false, error: '请输入账号昵称与口令', profile: null };
+    }
+    const row = this.db
+      .prepare("SELECT * FROM spectators WHERE username = ? AND password_hash != ''")
+      .get(cleanName.toLowerCase()) as Record<string, unknown> | undefined;
+    if (!row || !verifySpectatorPassword(password, String(row.password_hash ?? ''))) {
+      return { ok: false, error: '账号昵称或登录口令不正确', profile: null };
+    }
+    return { ok: true, profile: this.buildSpectatorProfile(row) };
   }
 
   claimDailyCheckin(token: string): {
@@ -1590,7 +1730,7 @@ export class ParkDatabase {
   getPredictorLeaderboard(limit = 20): PredictorLeaderboardRow[] {
     const rows = this.db
       .prepare(
-        `SELECT spectator_id, nickname, avatar, coins, total_bets, won_bets, lost_bets, net_profit, current_streak, best_streak
+        `SELECT spectator_id, nickname, avatar, password_hash, coins, total_bets, won_bets, lost_bets, net_profit, current_streak, best_streak
          FROM spectators
          WHERE total_bets > 0
          ORDER BY coins DESC, won_bets DESC, best_streak DESC, net_profit DESC
@@ -1606,6 +1746,7 @@ export class ParkDatabase {
         spectatorId: String(r.spectator_id),
         nickname: String(r.nickname),
         avatar: resolveAvatarId(r.avatar, 'star'),
+        isRegistered: Boolean(String(r.password_hash ?? '').trim()),
         coins: Number(r.coins),
         totalBets: Number(r.total_bets ?? 0),
         wonBets: won,

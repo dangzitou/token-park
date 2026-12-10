@@ -4219,6 +4219,82 @@ canvas {
   gap: 5px;
 }
 
+.pred-verified-badge {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 0 4px;
+  background: #d3ecd2;
+  color: #1c5724;
+  border: 1px solid var(--ink);
+  flex-shrink: 0;
+}
+
+.pred-auth-hint {
+  font-size: 10px;
+  line-height: 1.4;
+  color: #3a523e;
+  background: #f4f1df;
+  padding: 4px 6px;
+  border: 1px dashed rgba(36, 54, 40, 0.35);
+}
+
+.pred-auth-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pred-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(36, 54, 40, 0.24);
+}
+
+.pred-account-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 6px;
+  background: #f4f1df;
+  border: 1.5px solid var(--ink);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pred-account-btn.primary {
+  flex: 1;
+  background: #e1ebd8;
+  color: #1c5724;
+}
+
+.pred-account-btn.active {
+  background: #f4c653;
+  color: var(--ink);
+}
+
+.pred-account-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #2b5c32;
+}
+
+.pred-account-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
 .pred-checked-pill {
   flex: 1;
   text-align: center;
