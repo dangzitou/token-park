@@ -126,6 +126,7 @@ export class ArenaRoom {
   private queue: QueuedDriver[] = [];
   private spectatorCount = 0;
   private running = false;
+  private draining = false;
   private wakeWaiter: (() => void) | null = null;
   private rollingTurnMs = 3600;
   private readonly supportsTimeControl: boolean;
@@ -525,9 +526,36 @@ export class ArenaRoom {
     return { ok: true, speech, danmaku };
   }
 
+  isDraining(): boolean {
+    return this.draining;
+  }
+
+  isBusy(): boolean {
+    return this.phase === 'playing' || this.phase === 'settling' || Boolean(this.humanRestDeadline);
+  }
+
+  setDraining(flag: boolean): void {
+    const next = Boolean(flag);
+    if (this.draining === next) return;
+    this.draining = next;
+    if (next && this.isBusy()) {
+      this.pushCommentary({
+        side: 'system',
+        speaker: '平滑更新',
+        avatar: 'star',
+        taunt: '系统即将平滑发版，当前对局会正常打完，结束后自动更新（暂不开新局）',
+        turn: this.turn,
+        tokens: 0,
+      });
+    }
+    this.emitSnapshot();
+    this.notifyWaiter();
+  }
+
   isFighterStartingNow(idOrSocketId: string): boolean {
     if (!idOrSocketId) return false;
     if (this.isActiveFighter(idOrSocketId)) return true;
+    if (this.draining) return false;
     if (this.phase === 'waiting' && this.activeSeatedSides().length >= this.minPlayers) {
       for (const s of this.supportedSides) {
         const drv = this.drivers[s];
@@ -960,6 +988,7 @@ export class ArenaRoom {
       maxPlayers: this.maxPlayers,
       allowedPlayerCounts: this.allowedPlayerCounts ? [...this.allowedPlayerCounts] : undefined,
       tableSize: this.getCurrentTableSize(),
+      draining: this.draining,
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
       green: this.maxPlayers >= 3 ? (this.slots.green ? { ...this.slots.green } : null) : undefined,
@@ -1458,7 +1487,7 @@ export class ArenaRoom {
       this.seatFromQueue();
       const seated = this.activeSeatedSides();
 
-      if (seated.length < this.minPlayers) {
+      if (seated.length < this.minPlayers || this.draining) {
         this.phase = 'waiting';
         this.matchId = '';
         this.turn = 0;
@@ -1502,8 +1531,11 @@ export class ArenaRoom {
           });
         }
         if (!this.running) break;
+        if (this.draining) continue;
         this.seatFromQueue();
       }
+
+      if (this.draining) continue;
 
       const finalSeated = this.activeSeatedSides();
       if (finalSeated.length < this.minPlayers) {
@@ -2082,7 +2114,14 @@ export class ArenaRoom {
       for (const s of activeSides) {
         const drv = this.drivers[s];
         const slot = this.slots[s];
-        if (drv instanceof WsAgentDriver && drv.driverType === 'human' && drv.isConnected() && slot && slot.streak > 0) {
+        if (
+          !this.draining &&
+          drv instanceof WsAgentDriver &&
+          drv.driverType === 'human' &&
+          drv.isConnected() &&
+          slot &&
+          slot.streak > 0
+        ) {
           const decision = await drv.waitHumanDefendOrRest(
             {
               gameId: this.plugin.id,

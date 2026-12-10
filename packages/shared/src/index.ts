@@ -235,6 +235,8 @@ export interface ArenaSnapshot {
   allowedPlayerCounts?: number[];
   /** Current active or target table size (e.g. 6, 9, or 12 for dynamic Werewolf) */
   tableSize?: number;
+  /** True when the server is draining active matches before a graceful restart */
+  draining?: boolean;
   red: PlayerSlot | null;
   blue: PlayerSlot | null;
   green?: PlayerSlot | null;

@@ -4,6 +4,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force_restart:
+        description: 'Force immediate restart without waiting for active matches to drain'
+        required: false
+        type: boolean
+        default: false
+      drain_timeout_sec:
+        description: 'Max seconds to wait for active matches to finish (default 900s = 15m)'
+        required: false
+        type: string
+        default: '900'
 
 concurrency:
   group: deploy-main
@@ -78,27 +89,113 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
 
-      - name: Upload and restart service
+      - name: Upload and zero-disruption deploy
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          FORCE_RESTART: ${{ inputs.force_restart || 'false' }}
+          DRAIN_TIMEOUT_SEC: ${{ inputs.drain_timeout_sec || '900' }}
         run: |
           if [ -z "$DEPLOY_HOST" ]; then
             exit 0
           fi
           PORT="${DEPLOY_PORT:-22}"
           scp -i ~/.ssh/deploy_key -P "$PORT" release.tar.gz "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/token-park-release.tar.gz"
-          ssh -i ~/.ssh/deploy_key -p "$PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" '
-            set -e
-            sudo mkdir -p /opt/token-park/app /opt/token-park/data
-            sudo rm -rf /opt/token-park/app/*
-            sudo tar -xzf /tmp/token-park-release.tar.gz -C /opt/token-park/app
-            rm -f /tmp/token-park-release.tar.gz
+          ssh -i ~/.ssh/deploy_key -p "$PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "FORCE_RESTART='${FORCE_RESTART}' DRAIN_TIMEOUT_SEC='${DRAIN_TIMEOUT_SEC}' bash -s" <<'REMOTE_EOF'
+            set -euo pipefail
+            STAGE_DIR="/tmp/token-park-staging"
+            APP_DIR="/opt/token-park/app"
+
+            cleanup() {
+              rm -rf "$STAGE_DIR" /tmp/token-park-release.tar.gz
+            }
+            trap cleanup EXIT
+
+            rm -rf "$STAGE_DIR"
+            mkdir -p "$STAGE_DIR"
+            tar -xzf /tmp/token-park-release.tar.gz -C "$STAGE_DIR"
+
+            sudo mkdir -p "$APP_DIR/web" /opt/token-park/data
+
+            OLD_HASH="$(sha256sum "$APP_DIR/server.cjs" 2>/dev/null | awk '{print $1}' || true)"
+            NEW_HASH="$(sha256sum "$STAGE_DIR/server.cjs" | awk '{print $1}')"
+            SERVICE_ACTIVE="$(systemctl is-active token-park.service 2>/dev/null || true)"
+
+            echo "[Deploy] service=$SERVICE_ACTIVE force_restart=$FORCE_RESTART server_changed=$([ "$OLD_HASH" = "$NEW_HASH" ] && echo no || echo yes)"
+
+            # 1. Frontend-only hot-swap: if server.cjs is identical and service is running, hot-swap web assets with ZERO restart!
+            if [ "$FORCE_RESTART" != "true" ] && [ "$SERVICE_ACTIVE" = "active" ] && [ -n "$OLD_HASH" ] && [ "$OLD_HASH" = "$NEW_HASH" ]; then
+              echo "[Deploy] Server bundle unchanged — performing zero-downtime frontend hot-swap (no service restart)!"
+              # Copy new hashed assets first so active clients never see 404s, then update index.html & sync directory
+              if [ -d "$STAGE_DIR/web/assets" ]; then
+                sudo mkdir -p "$APP_DIR/web/assets"
+                sudo cp -a "$STAGE_DIR/web/assets/." "$APP_DIR/web/assets/"
+              fi
+              sudo cp -a "$STAGE_DIR/web/." "$APP_DIR/web/"
+              # Prune stale hashed assets no longer in the new bundle
+              if command -v rsync >/dev/null 2>&1; then
+                sudo rsync -a --delete "$STAGE_DIR/web/" "$APP_DIR/web/"
+              fi
+              sudo chown -R ubuntu:ubuntu /opt/token-park
+              curl -sf http://127.0.0.1/api/health
+              echo ""
+              echo "[Deploy] Frontend hot-swap complete (0 disconnects, 0 restarts)."
+              exit 0
+            fi
+
+            # 2. Backend changed: enter Graceful Drain mode via SIGUSR2 so active matches finish naturally!
+            if [ "$FORCE_RESTART" != "true" ] && [ "$SERVICE_ACTIVE" = "active" ]; then
+              HEALTH_JSON="$(curl -sf http://127.0.0.1/api/health 2>/dev/null || echo '{}')"
+              SUPPORTS_DRAIN="$(node -e 'const d = JSON.parse(process.argv[1] || "{}"); console.log(typeof d.draining === "boolean" ? "yes" : "no");' "$HEALTH_JSON")"
+
+              if [ "$SUPPORTS_DRAIN" = "yes" ]; then
+                echo "[Deploy] Sending SIGUSR2 to enter graceful drain mode (active matches will finish naturally)..."
+                sudo systemctl kill -s SIGUSR2 --kill-whom=main token-park.service || true
+                sleep 1
+
+                DEADLINE=$(( $(date +%s) + ${DRAIN_TIMEOUT_SEC:-900} ))
+                while true; do
+                  H="$(curl -sf http://127.0.0.1/api/health 2>/dev/null || echo '{}')"
+                  ACTIVE_INFO="$(node -e 'const d = JSON.parse(process.argv[1] || "{}"); console.log(`${d.activeMatches ?? 0}|${(d.busyArenas || []).join(",")}`);' "$H")"
+                  ACTIVE_COUNT="${ACTIVE_INFO%%|*}"
+                  BUSY_LIST="${ACTIVE_INFO#*|}"
+                  if [ "${ACTIVE_COUNT:-0}" -eq 0 ]; then
+                    echo "[Deploy] All arenas drained (0 active matches). Proceeding with clean restart!"
+                    break
+                  fi
+                  NOW="$(date +%s)"
+                  if [ "$NOW" -ge "$DEADLINE" ]; then
+                    echo "[Deploy] Drain timeout (${DRAIN_TIMEOUT_SEC:-900}s) reached with busy=[$BUSY_LIST]; proceeding with restart."
+                    break
+                  fi
+                  REMAIN=$(( DEADLINE - NOW ))
+                  echo "[Deploy] Waiting for ${ACTIVE_COUNT} active match(es) [${BUSY_LIST}] to finish... (${REMAIN}s left)"
+                  sleep 5
+                done
+              else
+                echo "[Deploy] Current running server predates graceful drain support; upgrading directly."
+              fi
+            fi
+
+            # 3. Install new server + web bundle and restart cleanly
+            sudo cp -a "$STAGE_DIR/server.cjs" "$APP_DIR/server.cjs.new"
+            sudo mv "$APP_DIR/server.cjs.new" "$APP_DIR/server.cjs"
+            sudo rm -rf "$APP_DIR/web.new"
+            sudo cp -a "$STAGE_DIR/web" "$APP_DIR/web.new"
+            sudo rm -rf "$APP_DIR/web.old"
+            if [ -d "$APP_DIR/web" ]; then
+              sudo mv "$APP_DIR/web" "$APP_DIR/web.old"
+            fi
+            sudo mv "$APP_DIR/web.new" "$APP_DIR/web"
+            sudo rm -rf "$APP_DIR/web.old"
             sudo chown -R ubuntu:ubuntu /opt/token-park
+
             sudo systemctl daemon-reload
             sudo systemctl restart token-park.service
             sleep 2
             curl -sf http://127.0.0.1/api/health
             echo ""
-          '
+            echo "[Deploy] Backend restart complete."
+          REMOTE_EOF

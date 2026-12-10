@@ -882,6 +882,12 @@ export const App: React.FC = () => {
         </div>
       </nav>
 
+      {arenaList.some((a) => a.draining) && (
+        <div className="drain-notice-bar" role="status">
+          系统即将平滑更新：当前正在进行的对局将正常打完，结束后自动切换新版本（暂不开新局）
+        </div>
+      )}
+
       <main className="park-body">
         {/* Left Sidebar: Arenas or Active Arena Queue */}
         <aside className={`px-panel park-left ${!isArenaView ? 'hide-on-mobile' : ''}`}>

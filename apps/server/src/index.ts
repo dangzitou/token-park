@@ -22,6 +22,14 @@ async function main(): Promise<void> {
 
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  process.on('SIGUSR2', () => {
+    console.log('[TokenPark] SIGUSR2 received: entering graceful drain mode (finishing active matches, pausing new starts)');
+    server.setDraining(true);
+  });
+  process.on('SIGUSR1', () => {
+    console.log('[TokenPark] SIGUSR1 received: cancelling graceful drain mode');
+    server.setDraining(false);
+  });
 
   await server.app.listen({ port: PORT, host: HOST });
   console.log(`[TokenPark] Server listening on http://${HOST}:${PORT}`);

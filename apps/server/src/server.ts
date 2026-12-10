@@ -54,6 +54,8 @@ export interface ParkServerInstance {
   io: SocketIOServer;
   arenas: Map<string, ArenaRoom>;
   db: ParkDatabase;
+  setDraining: (flag: boolean) => void;
+  isDraining: () => boolean;
   close: () => Promise<void>;
 }
 
@@ -815,11 +817,28 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     });
   });
 
-  app.get('/api/health', async () => ({
-    ok: true,
-    arenas: Array.from(arenas.keys()),
-    uptimeSec: Math.round(process.uptime()),
-  }));
+  let serverDraining = false;
+  const setDraining = (flag: boolean): void => {
+    serverDraining = Boolean(flag);
+    for (const room of arenas.values()) {
+      room.setDraining(serverDraining);
+    }
+  };
+  const isDraining = (): boolean => serverDraining;
+
+  app.get('/api/health', async () => {
+    const busyArenas = Array.from(arenas.values())
+      .filter((a) => a.isBusy())
+      .map((a) => a.plugin.id);
+    return {
+      ok: true,
+      arenas: Array.from(arenas.keys()),
+      uptimeSec: Math.round(process.uptime()),
+      draining: serverDraining,
+      activeMatches: busyArenas.length,
+      busyArenas,
+    };
+  });
 
   app.get('/api/overview', async () => ({
     arenas: Array.from(arenas.values()).map((a) => a.getSnapshot()),
@@ -1264,5 +1283,5 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     db.close();
   };
 
-  return { app, io, arenas, db, close };
+  return { app, io, arenas, db, setDraining, isDraining, close };
 }

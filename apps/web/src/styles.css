@@ -192,6 +192,17 @@ canvas {
   color: var(--gold-bright);
 }
 
+.drain-notice-bar {
+  background: #fff3c4;
+  color: #5c3c00;
+  border-bottom: 2px solid var(--ink);
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  flex-shrink: 0;
+}
+
 /* Main 3-column Stardew Frame */
 .park-body {
   flex: 1;
