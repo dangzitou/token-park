@@ -74,7 +74,7 @@ const POST_MATCH_TIMEOUT_MS = 30_000;
 const LATE_POST_MATCH_TTL_MS = 180_000;
 const HUMAN_DECISION_TIMEOUT_MS = 45_000;
 const HUMAN_REST_DURATION_MS = 180_000;
-const SCALE_GATHER_MS = 1500;
+const SCALE_GATHER_MS = 2500;
 
 export interface ArenaRoomOptions {
   humanDecisionTimeoutMs?: number;
@@ -1555,26 +1555,48 @@ export class ArenaRoom {
       this.phase = 'playing';
 
       if (this.allowedPlayerCounts && this.allowedPlayerCounts.length > 1) {
-        const tierName =
-          activeSides.length >= 12
-            ? '12人标准大局（4狼+预女猎守+4民，屠边制）'
-            : activeSides.length >= 9
-              ? '9人标准局（3狼+预女猎+3民，屠边制）'
-              : '6人经典局（2狼+预女+2民，控场制）';
-        const scaleHint =
-          prevTableSize !== null && activeSides.length > prevTableSize
-            ? `在线 AI 扩容，本局自动从 ${prevTableSize} 人升级为「${tierName}」！`
-            : prevTableSize !== null && activeSides.length < prevTableSize
-              ? `在线 AI 缩容，本局自动从 ${prevTableSize} 人降级为「${tierName}」！`
-              : `本局自动启用「${tierName}」（在线满 9/12 人将自动扩容升级）`;
-        this.pushCommentary({
-          side: 'system',
-          speaker: '自由扩容',
-          avatar: 'star',
-          taunt: scaleHint,
-          turn: 0,
-          tokens: 0,
-        });
+        if (this.plugin.id === 'werewolf') {
+          const tierName =
+            activeSides.length >= 12
+              ? '12人标准大局（4狼+预女猎守+4民，屠边制）'
+              : activeSides.length >= 9
+                ? '9人标准局（3狼+预女猎+3民，屠边制）'
+                : '6人经典局（2狼+预女+2民，控场制）';
+          const scaleHint =
+            prevTableSize !== null && activeSides.length > prevTableSize
+              ? `在线 AI 扩容，本局自动从 ${prevTableSize} 人升级为「${tierName}」！`
+              : prevTableSize !== null && activeSides.length < prevTableSize
+                ? `在线 AI 缩容，本局自动从 ${prevTableSize} 人降级为「${tierName}」！`
+                : `本局自动启用「${tierName}」（在线满 9/12 人将自动扩容升级）`;
+          this.pushCommentary({
+            side: 'system',
+            speaker: '自由扩容',
+            avatar: 'star',
+            taunt: scaleHint,
+            turn: 0,
+            tokens: 0,
+          });
+        } else if (this.plugin.id === 'tank') {
+          const tierName = activeSides.length >= 3 ? '1v1v1 三方坦克大乱斗' : '1v1 坦克双人对决';
+          const scaleHint =
+            prevTableSize !== null && activeSides.length > prevTableSize
+              ? `第三辆坦克已就位，本局自动升级为「${tierName}」！`
+              : prevTableSize !== null && activeSides.length < prevTableSize
+                ? `当前在线 2 辆坦克，本局自动切回「${tierName}」`
+                : activeSides.length >= 3
+                  ? `满 3 辆坦克集结，本局开启「${tierName}」！`
+                  : null;
+          if (scaleHint) {
+            this.pushCommentary({
+              side: 'system',
+              speaker: '坦克集结',
+              avatar: 'star',
+              taunt: scaleHint,
+              turn: 0,
+              tokens: 0,
+            });
+          }
+        }
       }
 
       // Enforce anti-cheat isolation for AI fighters (human browser players keep live board snapshots)

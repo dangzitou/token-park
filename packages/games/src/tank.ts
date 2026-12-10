@@ -204,6 +204,7 @@ export const tankPlugin: GamePlugin<TankState, string> = {
   turnMode: 'simultaneous',
   minPlayers: 2,
   maxPlayers: 3,
+  allowedPlayerCounts: [2, 3],
   maxTurns: 25,
   turnTimeoutMs: 60000,
   demoStepDelayMs: 2200,
