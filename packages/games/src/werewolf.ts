@@ -957,7 +957,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
     // 4. Last Words
     if (next.phase === 'last_words') {
-      const speech = cleanSpeechText(m?.taunt, '大家擦亮眼睛，帮好人赢下这局！', 160);
+      const speech = cleanSpeechText(m?.taunt, '大家擦亮眼睛，帮好人赢下这局！', 260);
       appendLog(next, {
         day: next.day,
         phase: 'last_words',
@@ -967,7 +967,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         speakerName: next.seatNames[side],
         text: speech,
       });
-      next.lastHeadline = `${actorTag} 遗言：「${speech.slice(0, 42)}${speech.length > 42 ? '…' : ''}」`;
+      next.lastHeadline = `${actorTag} 已发表遗言`;
       events.push({ type: 'werewolf_speech', side, payload: { kind: 'last_words', seatNum: actorNum } });
 
       next.pendingQueue = next.pendingQueue.filter((s) => s !== side);
@@ -992,7 +992,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
     // 5. Day Speech
     if (next.phase === 'day_speech') {
-      const speech = cleanSpeechText(m?.taunt, '我先听听后面几位发言，暂时过麦。', 160);
+      const speech = cleanSpeechText(m?.taunt, '我先听听后面几位发言，暂时过麦。', 260);
       appendLog(next, {
         day: next.day,
         phase: 'day_speech',
@@ -1002,7 +1002,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         speakerName: next.seatNames[side],
         text: speech,
       });
-      next.lastHeadline = `${actorTag}：「${speech.slice(0, 44)}${speech.length > 44 ? '…' : ''}」`;
+      next.lastHeadline = `${actorTag} 发言完毕`;
       events.push({ type: 'werewolf_speech', side, payload: { kind: 'speech', seatNum: actorNum } });
 
       next.pendingQueue = next.pendingQueue.filter((s) => s !== side);

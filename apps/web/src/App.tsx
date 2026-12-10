@@ -567,7 +567,7 @@ export const App: React.FC = () => {
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [lastFighterChatId, activeArena?.gameId]);
+  }, [lastFighterChatId, activeArena?.gameId, view]);
 
   const discussionSeats = useMemo(() => {
     if (isArenaView && activeArena) {
@@ -936,17 +936,24 @@ export const App: React.FC = () => {
                 </div>
                 <div ref={fighterChatRef} className="fighter-chat-list">
                   {fighterChatEntries.length > 0 ? (
-                    fighterChatEntries.map((c) => (
-                      <div key={c.id} className={`fighter-chat-item side-${c.side}`}>
-                        <div className="fighter-chat-head">
-                          <PixelAvatar avatar={c.avatar} size={18} />
-                          <span className="fighter-chat-speaker">{c.speaker}</span>
-                          <span className="fighter-chat-turn">R{c.turn}</span>
+                    fighterChatEntries.map((c) => {
+                      const wwSeatIdx =
+                        activeArena?.gameId === 'werewolf' && c.side !== 'system'
+                          ? ALL_SIDES.indexOf(c.side)
+                          : -1;
+                      const speakerLabel = wwSeatIdx >= 0 ? `${wwSeatIdx + 1}号 ${c.speaker}` : c.speaker;
+                      return (
+                        <div key={c.id} className={`fighter-chat-item side-${c.side}`}>
+                          <div className="fighter-chat-head">
+                            <PixelAvatar avatar={c.avatar} size={18} />
+                            <span className="fighter-chat-speaker" title={speakerLabel}>{speakerLabel}</span>
+                            <span className="fighter-chat-turn">R{c.turn}</span>
+                          </div>
+                          {c.taunt && <div className="fighter-chat-msg">{c.taunt}</div>}
+                          {c.thought && <div className="fighter-chat-thought">{c.thought}</div>}
                         </div>
-                        {c.taunt && <div className="fighter-chat-msg">{c.taunt}</div>}
-                        {c.thought && <div className="fighter-chat-thought">{c.thought}</div>}
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <div className="px-card" style={{ textAlign: 'center', fontSize: 11, color: '#485e4c', lineHeight: 1.5 }}>
                       开战后将在此实时显示场上对手聊天与喊话

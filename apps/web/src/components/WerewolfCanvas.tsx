@@ -537,11 +537,11 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         });
       }
 
-      // 4. Lower Center: 16-bit GBA RPG Speech & Village Chronicle Box (x: 180, y: 214, w: 280, h: 214)
+      // 4. Lower Center: 16-bit GBA RPG Speech & Village Chronicle Box (x: 180, y: 204, w: 280, h: 224)
       const bx = 180;
-      const by = 214;
+      const by = 204;
       const bw = 280;
-      const bh = 214;
+      const bh = 224;
       ctx.fillStyle = '#f6eed9';
       ctx.fillRect(bx, by, bw, bh);
       ctx.strokeStyle = '#243628';
@@ -555,51 +555,74 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       ctx.fillStyle = '#243628';
       ctx.fillRect(bx + 5, by + 5, bw - 10, 20);
       ctx.fillStyle = '#f5ce54';
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 10.5px monospace';
       ctx.textAlign = 'left';
       const boxTitle =
         night && s.wolfChat && s.wolfChat.length > 0
           ? '暗夜密报 & 村落日志'
-          : '村落发言与投票记录';
-      ctx.fillText(boxTitle, bx + 12, by + 19);
+          : '最新完整发言（全史见左侧）';
+      ctx.fillText(boxTitle, bx + 11, by + 19);
 
-      // Render latest 4 public log entries (plus latest wolf whisper in crimson during night!)
-      let cursorY = by + 40;
-      const maxCursorY = by + bh - 10;
+      // Render latest speech in FULL (up to 9 lines so 200+ chars never truncate!) plus compact earlier logs below
+      let cursorY = by + 39;
+      const maxCursorY = by + bh - 8;
 
       if (night && s.wolfChat && s.wolfChat.length > 0) {
         const lastWolf = s.wolfChat[s.wolfChat.length - 1];
-        ctx.fillStyle = '#fde6e4';
-        ctx.fillRect(bx + 9, cursorY - 11, bw - 18, 34);
-        ctx.strokeStyle = '#a62626';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx + 9, cursorY - 11, bw - 18, 34);
-        ctx.fillStyle = '#8c1d18';
         ctx.font = 'bold 10px monospace';
-        ctx.textAlign = 'left';
         const wolfLines = wrapText(
           ctx,
           `[狼队密聊] ${lastWolf.senderNum}号(刀${lastWolf.targetNum}号): ${lastWolf.text}`,
           bw - 28,
-          2,
+          4,
         );
+        const wolfH = wolfLines.length * 13 + 7;
+        ctx.fillStyle = '#fde6e4';
+        ctx.fillRect(bx + 9, cursorY - 11, bw - 18, wolfH);
+        ctx.strokeStyle = '#a62626';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 9, cursorY - 11, bw - 18, wolfH);
+        ctx.fillStyle = '#8c1d18';
+        ctx.textAlign = 'left';
         wolfLines.forEach((wl, i) => {
           ctx.fillText(wl, bx + 14, cursorY + i * 13);
         });
-        cursorY += 38;
+        cursorY += wolfH + 4;
       }
 
       const logs = (s.publicLog ?? []).slice(-6).reverse();
-      for (const entry of logs) {
-        if (cursorY > maxCursorY - 10) break;
+      logs.forEach((entry, logIdx) => {
+        if (cursorY > maxCursorY - 10) return;
         const prefix =
           entry.kind === 'system'
             ? '[系统] '
             : `${entry.speakerNum ?? '?'}号${entry.kind === 'last_words' ? '[遗言]' : entry.kind === 'vote' ? '[票]' : ''}: `;
-        ctx.font = entry.kind === 'speech' || entry.kind === 'last_words' ? 'bold 10.5px monospace' : '10px monospace';
-        const lines = wrapText(ctx, `${prefix}${entry.text}`, bw - 22, 3);
-        const blockH = lines.length * 13 + 5;
-        if (cursorY + blockH > maxCursorY + 4) break;
+        const isFeaturedSpeech = logIdx === 0 && (entry.kind === 'speech' || entry.kind === 'last_words');
+        const fontSize = isFeaturedSpeech ? 10 : entry.kind === 'speech' || entry.kind === 'last_words' ? 10 : 9.5;
+        const lineStep = isFeaturedSpeech ? 12.5 : 12;
+        const maxLinesForEntry = isFeaturedSpeech ? 10 : 2;
+        ctx.font =
+          entry.kind === 'speech' || entry.kind === 'last_words'
+            ? `bold ${fontSize}px monospace`
+            : `${fontSize}px monospace`;
+        const lines = wrapText(ctx, `${prefix}${entry.text}`, bw - 22, maxLinesForEntry);
+        const blockH = lines.length * lineStep + 6;
+        if (cursorY + blockH > maxCursorY + 4) {
+          if (isFeaturedSpeech) {
+            const availLines = Math.max(2, Math.floor((maxCursorY - cursorY) / lineStep));
+            const trimmed = wrapText(ctx, `${prefix}${entry.text}`, bw - 22, availLines);
+            const trimmedH = trimmed.length * lineStep + 6;
+            ctx.fillStyle = entry.kind === 'last_words' ? '#f8e6e0' : '#fffdf4';
+            ctx.fillRect(bx + 9, cursorY - 10, bw - 18, trimmedH);
+            ctx.fillStyle = entry.speakerSide ? SEAT_COLORS[entry.speakerSide].main : '#243628';
+            ctx.fillRect(bx + 9, cursorY - 10, 3, trimmedH);
+            ctx.fillStyle = '#243628';
+            ctx.textAlign = 'left';
+            trimmed.forEach((ln, idx) => ctx.fillText(ln, bx + 16, cursorY + idx * lineStep));
+            cursorY += trimmedH + 4;
+          }
+          return;
+        }
 
         if (entry.kind === 'speech' || entry.kind === 'last_words') {
           ctx.fillStyle = entry.kind === 'last_words' ? '#f8e6e0' : '#fffdf4';
@@ -611,10 +634,10 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         ctx.fillStyle = entry.kind === 'system' ? '#586b5c' : '#243628';
         ctx.textAlign = 'left';
         lines.forEach((ln, idx) => {
-          ctx.fillText(ln, bx + 16, cursorY + idx * 13);
+          ctx.fillText(ln, bx + 16, cursorY + idx * lineStep);
         });
         cursorY += blockH + 4;
-      }
+      });
 
       // 5. Render the 6 Pixel Player Seat Cards (Left: 1,2,3 | Right: 6,5,4)
       const seatCoords: Record<Side, { x: number; y: number }> = {
