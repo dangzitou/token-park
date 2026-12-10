@@ -844,6 +844,13 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     return match;
   });
 
+  app.get<{ Params: { matchId: string } }>('/api/matches/:matchId/replay', async (req, reply) => {
+    const replay = db.getMatchReplay(req.params.matchId);
+    if (!replay) return reply.code(404).send({ error: '该历史对局暂无回放数据' });
+    reply.header('Cache-Control', 'public, max-age=3600, immutable');
+    return { replay };
+  });
+
   app.get<{ Params: { gameId: string } }>('/api/arenas/:gameId', async (req, reply) => {
     const arena = arenas.get(req.params.gameId);
     if (!arena) return reply.code(404).send({ error: 'Arena not found' });

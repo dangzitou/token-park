@@ -2401,21 +2401,317 @@ canvas {
   color: var(--ink-soft);
 }
 
-.history-board-details {
+.history-replay-badge {
+  padding: 1px 5px;
+  background: #e4f3dc;
+  border: 1px solid #3e7a44;
+  color: #26592b;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.history-replay-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  outline: none;
+}
+
+.replay-god-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  background: #fff1ba;
+  border: 1px solid #8a6412;
+  color: #6b4b08;
+  font-weight: 700;
+}
+
+.replay-empty-note {
+  padding: 12px 10px;
+  background: var(--cream-deep);
+  border: 2px dashed rgba(36, 54, 40, 0.4);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.replay-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(240px, 0.85fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.replay-stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.replay-canvas-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  background: #233327;
+  border: 2px solid var(--ink);
+  min-height: 220px;
+  overflow: hidden;
+}
+
+.replay-canvas-frame canvas {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 410px;
+  width: auto !important;
+  height: auto !important;
+  object-fit: contain;
+}
+
+.replay-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  background: var(--cream-deep);
+  border: 2px solid var(--ink);
+}
+
+.replay-scrubber-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.replay-step-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  min-width: 74px;
+}
+
+.replay-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: #3e7a44;
+  cursor: pointer;
+}
+
+.replay-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.replay-speed-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.replay-speed-group .px-btn.sm {
+  padding: 3px 6px;
+  font-size: 10.5px;
+}
+
+.replay-inspector-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.replay-current-card,
+.replay-log-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  background: #fffdf6;
+  border: 2px solid var(--ink);
+  min-width: 0;
+}
+
+.replay-current-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  padding-bottom: 4px;
+  border-bottom: 1px dashed rgba(36, 54, 40, 0.35);
+}
+
+.replay-actor-empty {
+  font-size: 11px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+  padding: 4px 0;
+}
+
+.replay-actor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.replay-undo-banner {
+  padding: 5px 7px;
+  background: #fff4c2;
+  border: 1.5px solid #b88b1e;
+  font-size: 11px;
+  font-weight: 700;
+  color: #5e4406;
+}
+
+.replay-actor-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  background: var(--cream);
+  border: 1.5px solid var(--ink);
+  border-left-width: 4px;
+}
+
+.replay-actor-row.side-red {
+  border-left-color: var(--red);
+}
+
+.replay-actor-row.side-blue {
+  border-left-color: var(--blue);
+}
+
+.replay-actor-row.side-green {
+  border-left-color: #b88b1e;
+}
+
+.replay-actor-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.replay-actor-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.replay-action-badge {
+  padding: 1px 6px;
+  background: #243628;
+  color: #ffe688;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.replay-meta-chip {
+  font-size: 10px;
+  color: var(--ink-soft);
+  padding: 1px 4px;
+  background: var(--cream-deep);
+  border: 1px solid rgba(36, 54, 40, 0.3);
+}
+
+.replay-actor-thought {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.replay-field-tag {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  background: #e4f3dc;
+  border: 1px solid #3e7a44;
+  color: #26592b;
+}
+
+.replay-actor-taunt {
+  font-size: 11px;
+  font-weight: 700;
+  color: #5c3a14;
+  background: #fbf3d6;
+  padding: 3px 6px;
+  border-left: 2px solid #b88b1e;
+  word-break: break-word;
+}
+
+.replay-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.replay-log-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 4px 6px;
+  background: var(--cream);
+  border: 1.5px solid transparent;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.replay-log-item:hover {
+  border-color: var(--ink);
+  background: #fff9e2;
+}
+
+.replay-log-item.active {
+  background: #fff1ba;
+  border-color: var(--ink);
+  font-weight: 700;
+}
+
+.replay-log-item.undo {
+  background: #fdece8;
+}
+
+.replay-log-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 3px;
+  background: #243628;
+  color: #fffdf6;
+  font-size: 10px;
+  font-weight: 700;
   flex-shrink: 0;
 }
 
-.history-board-pre {
-  margin-top: 8px;
-  padding: 8px;
-  background: #1f2e23;
-  color: #e2f2d5;
-  border: 2px solid var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-  line-height: 1.4;
-  overflow-x: auto;
-  white-space: pre;
+.replay-log-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
 }
 
 /* ==========================================================================
@@ -2761,6 +3057,25 @@ canvas {
 
   .history-list {
     max-height: 220px;
+  }
+
+  .replay-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .replay-canvas-frame canvas {
+    width: 100% !important;
+    max-width: min(100%, 420px) !important;
+    max-height: none;
+    height: auto !important;
+  }
+
+  .replay-speed-group {
+    margin-left: 0;
+  }
+
+  .replay-log-list {
+    max-height: 160px;
   }
 }
 

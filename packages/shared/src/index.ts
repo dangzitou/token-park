@@ -256,6 +256,43 @@ export interface MatchReflection {
   submittedAt: number;
 }
 
+export interface ReplayActionActor {
+  side: Side;
+  playerName: string;
+  avatar: AvatarId;
+  action: string;
+  thought?: string;
+  taunt?: string;
+  tokens?: number;
+  latencyMs?: number;
+}
+
+export interface ReplayFrameEntry {
+  /** 1-based sequential index inside the replay timeline */
+  seq: number;
+  /** Resulting turn number after this frame */
+  turn: number;
+  kind: 'step' | 'undo';
+  /** Action map fed directly into plugin.step(prevState, actions, meta) */
+  actions?: Partial<Record<Side, string>>;
+  actors: ReplayActionActor[];
+  /** For kind='undo': target frame seq to restore (0 = initialState) */
+  undoToSeq?: number;
+  note?: string;
+  timestamp: number;
+}
+
+export interface MatchReplay {
+  version: 1;
+  matchId: string;
+  gameId: string;
+  gameName: string;
+  initialState: unknown;
+  frames: ReplayFrameEntry[];
+  startedAt: number;
+  finishedAt: number;
+}
+
 export interface MatchRecord {
   id: string;
   gameId: string;
@@ -271,6 +308,7 @@ export interface MatchRecord {
   boardSummary: string;
   participants: MatchParticipantRecord[];
   reflections: MatchReflection[];
+  hasReplay?: boolean;
   finishedAt: number;
 }
 

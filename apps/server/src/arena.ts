@@ -19,9 +19,12 @@ import {
   type MatchRecord,
   type MatchReflection,
   type MatchReflectionEvent,
+  type MatchReplay,
   type PlayerSlot,
   type PostMatchRequestPayload,
   type QueueEntry,
+  type ReplayActionActor,
+  type ReplayFrameEntry,
   type Side,
   type StepActionMeta,
 } from '@token-park/shared';
@@ -93,7 +96,9 @@ export class ArenaRoom {
   private undoInterrupt: ((undoSide: Side) => void) | null = null;
   private readonly supportsUndo: boolean;
   private readonly maxUndosPerMatch = 3;
-  private moveHistory: Array<{ boardState: unknown; turn: number; moverSide: Side; actionLabel: string }> = [];
+  private moveHistory: Array<{ boardState: unknown; turn: number; moverSide: Side; actionLabel: string; replaySeq: number }> = [];
+  private replayInitialState: unknown = null;
+  private replayFrames: ReplayFrameEntry[] = [];
   private boardState: unknown;
   private lastEvents: GameEvent[] = [];
   private winner: Side | 'draw' | null = null;
@@ -274,11 +279,31 @@ export class ArenaRoom {
     const slot = this.slots[side]!;
     slot.undosRemaining = Math.max(0, (slot.undosRemaining ?? this.maxUndosPerMatch) - 1);
     const cleanNote = reasonNote && !isGarbledText(reasonNote) ? sanitizePublicText(reasonNote, 60) : '';
+    const undoNote = `${this.sideLabel(side)} ${slot.name} 使用悔棋（撤回 ${entry.actionLabel}，本局剩余 ${slot.undosRemaining}/${this.maxUndosPerMatch} 次）${cleanNote ? `：${cleanNote}` : ''}`;
+    this.replayFrames.push({
+      seq: this.replayFrames.length + 1,
+      turn: this.turn,
+      kind: 'undo',
+      undoToSeq: entry.replaySeq,
+      note: undoNote,
+      actors: [
+        {
+          side,
+          playerName: slot.name,
+          avatar: slot.avatar,
+          action: 'UNDO',
+          thought: cleanNote || `撤回 ${entry.actionLabel}`,
+          taunt: `申请悔棋，撤回 ${entry.actionLabel}`,
+          tokens: 0,
+        },
+      ],
+      timestamp: Date.now(),
+    });
     this.pushCommentary({
       side: 'system',
       speaker: '悔棋裁定',
       avatar: slot.avatar,
-      taunt: `${this.sideLabel(side)} ${slot.name} 使用悔棋（撤回 ${entry.actionLabel}，本局剩余 ${slot.undosRemaining}/${this.maxUndosPerMatch} 次）${cleanNote ? `：${cleanNote}` : ''}`,
+      taunt: undoNote,
       turn: this.turn,
       tokens: 0,
     });
@@ -857,7 +882,15 @@ export class ArenaRoom {
     driver: AgentDriver,
     slot: PlayerSlot,
     legalActions: string[],
-  ): Promise<{ action: string; forfeited: boolean; undone?: boolean; forfeitReason?: string; meta: StepActionMeta }> {
+  ): Promise<{
+    action: string;
+    forfeited: boolean;
+    undone?: boolean;
+    forfeitReason?: string;
+    tokens?: number;
+    latencyMs?: number;
+    meta: StepActionMeta;
+  }> {
     const tc = this.timeControl;
     const remainingClockMs = tc ? Math.max(0, slot.clockMs ?? tc.initialTimeSec * 1000) : 0;
     const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
@@ -953,6 +986,8 @@ export class ArenaRoom {
       return {
         action: String(parsed),
         forfeited: false,
+        tokens: res.tokens,
+        latencyMs: res.latencyMs,
         meta: { thought: cleanThought || undefined, taunt: cleanTaunt || undefined, playerName: slot.name },
       };
     }
@@ -1293,6 +1328,8 @@ export class ArenaRoom {
       this.humanRestDeadline = null;
       this.humanRestPlayerName = null;
       this.moveHistory = [];
+      this.replayInitialState = null;
+      this.replayFrames = [];
       this.matchStartedAt = Date.now();
       this.matchEndedAt = null;
       this.lastEvents = [];
@@ -1316,6 +1353,8 @@ export class ArenaRoom {
           if (this.slots[s]?.name) seatNames[s] = this.slots[s]!.name;
         }
       }
+      this.replayInitialState = structuredClone(this.boardState);
+      this.replayFrames = [];
       this.phase = 'playing';
 
       // Enforce anti-cheat isolation for AI fighters (human browser players keep live board snapshots)
@@ -1415,12 +1454,37 @@ export class ArenaRoom {
           }
 
           const actionMap: Partial<Record<Side, string>> = {};
-          for (const r of results) actionMap[r.side] = r.action;
+          const replayActors: ReplayActionActor[] = [];
+          for (const r of results) {
+            actionMap[r.side] = r.action;
+            const sl = this.slots[r.side];
+            if (sl) {
+              const rMeta = 'meta' in r ? r.meta : undefined;
+              replayActors.push({
+                side: r.side,
+                playerName: sl.name,
+                avatar: sl.avatar,
+                action: r.action,
+                thought: rMeta?.thought,
+                taunt: rMeta?.taunt,
+                tokens: 'tokens' in r ? r.tokens : 0,
+                latencyMs: 'latencyMs' in r ? r.latencyMs : 0,
+              });
+            }
+          }
 
           const stepRes = this.plugin.step(this.boardState, actionMap);
           this.boardState = stepRes.nextState;
           this.lastEvents = stepRes.events;
           this.turn += 1;
+          this.replayFrames.push({
+            seq: this.replayFrames.length + 1,
+            turn: this.turn,
+            kind: 'step',
+            actions: { ...actionMap },
+            actors: replayActors,
+            timestamp: Date.now(),
+          });
           if (stepRes.winner) {
             this.winner = stepRes.winner;
             this.winnerSides =
@@ -1540,6 +1604,7 @@ export class ArenaRoom {
               turn: this.turn,
               moverSide: side,
               actionLabel: move.action,
+              replaySeq: this.replayFrames.length,
             });
           }
 
@@ -1547,6 +1612,25 @@ export class ArenaRoom {
           this.boardState = stepRes.nextState;
           this.lastEvents = stepRes.events;
           this.turn += 1;
+          this.replayFrames.push({
+            seq: this.replayFrames.length + 1,
+            turn: this.turn,
+            kind: 'step',
+            actions: { [side]: move.action },
+            actors: [
+              {
+                side,
+                playerName: slot.name,
+                avatar: slot.avatar,
+                action: move.action,
+                thought: move.meta.thought,
+                taunt: move.meta.taunt,
+                tokens: move.tokens ?? 0,
+                latencyMs: move.latencyMs ?? 0,
+              },
+            ],
+            timestamp: Date.now(),
+          });
           for (const evt of stepRes.events) {
             if (evt.type === 'rule_warning' && typeof evt.payload?.warning === 'string') {
               this.pushCommentary({
@@ -1671,6 +1755,25 @@ export class ArenaRoom {
         boardSummary,
         participants,
       });
+
+      if (this.replayInitialState) {
+        const replayPayload: MatchReplay = {
+          version: 1,
+          matchId: this.matchId,
+          gameId: this.plugin.id,
+          gameName: this.plugin.name,
+          initialState: this.replayInitialState,
+          frames: this.replayFrames,
+          startedAt: this.matchStartedAt ?? recordedMatch.finishedAt,
+          finishedAt: this.matchEndedAt ?? recordedMatch.finishedAt,
+        };
+        try {
+          this.db.saveMatchReplay(replayPayload);
+          recordedMatch.hasReplay = true;
+        } catch (err) {
+          console.error(`[TokenPark] Failed to save match replay (${this.matchId}):`, err);
+        }
+      }
 
       this.lastMatchRecord = recordedMatch;
 

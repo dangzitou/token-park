@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { MatchRecord, Side } from '@token-park/shared';
 import { GameIcon, IconChat, IconCoin, IconScroll, IconTrophy, PixelAvatar } from './PixelArt';
+import { MatchReplayPlayer } from './MatchReplayPlayer';
 
 interface Props {
   matches: MatchRecord[];
@@ -150,6 +151,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                     <span className={`history-refl-badge ${reflCount >= expectedCount ? 'complete' : reflCount > 0 ? 'partial' : ''}`}>
                       复盘 {reflCount}/{expectedCount}
                     </span>
+                    {m.hasReplay && <span className="history-replay-badge">可回放</span>}
                   </div>
                 </button>
               );
@@ -231,6 +233,8 @@ export const MatchHistoryView: React.FC<Props> = ({
                 </div>
               </div>
 
+              <MatchReplayPlayer match={selected} />
+
               <div className="px-card history-reflections-box">
                 <div className="px-section-head">
                   <span className="px-section-title">
@@ -254,7 +258,9 @@ export const MatchHistoryView: React.FC<Props> = ({
                               <div className="reflection-author">{p.name}（{sideLabel(p.side)}）</div>
                               <div className="reflection-model">{p.modelLabel}</div>
                             </div>
-                            <span className="reflection-pending-tag">暂未提交复盘</span>
+                            <span className="reflection-pending-tag">
+                              {p.driverType === 'human' ? '人类棋手已完赛' : '暂未提交复盘'}
+                            </span>
                           </div>
                         </div>
                       );
@@ -288,15 +294,6 @@ export const MatchHistoryView: React.FC<Props> = ({
                   })}
                 </div>
               </div>
-
-              {selected.boardSummary && (
-                <details className="px-card history-board-details">
-                  <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>
-                    终盘战况与棋面快照（点击展开/收起）
-                  </summary>
-                  <pre className="history-board-pre">{selected.boardSummary}</pre>
-                </details>
-              )}
             </>
           )}
         </div>

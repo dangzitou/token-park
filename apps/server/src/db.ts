@@ -11,6 +11,7 @@ import {
   type MatchParticipantRecord,
   type MatchRecord,
   type MatchReflection,
+  type MatchReplay,
   type Side,
 } from '@token-park/shared';
 
@@ -90,6 +91,15 @@ export class ParkDatabase {
         tokens INTEGER NOT NULL DEFAULT 0,
         matches INTEGER NOT NULL DEFAULT 0
       );
+
+      CREATE TABLE IF NOT EXISTS match_replays (
+        match_id TEXT PRIMARY KEY,
+        game_id TEXT NOT NULL,
+        replay_json TEXT NOT NULL,
+        finished_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_match_replays_finished ON match_replays(finished_at DESC);
     `);
 
     this.migrateMatchesSchema();
@@ -484,6 +494,7 @@ export class ParkDatabase {
       boardSummary: String(r.board_summary ?? ''),
       participants,
       reflections: [...reflections].sort((a, b) => (SIDE_ORDER[a.side] ?? 9) - (SIDE_ORDER[b.side] ?? 9)),
+      hasReplay: Boolean(r.has_replay),
       finishedAt: Number(r.finished_at),
     };
   }
@@ -536,7 +547,8 @@ export class ParkDatabase {
       gameId
         ? this.db
             .prepare(
-              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at,
+                      EXISTS(SELECT 1 FROM match_replays r WHERE r.match_id = matches.id) AS has_replay
                FROM matches
                WHERE game_id = ?
                ORDER BY finished_at DESC
@@ -545,7 +557,8 @@ export class ParkDatabase {
             .all(gameId, limit, offset)
         : this.db
             .prepare(
-              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at,
+                      EXISTS(SELECT 1 FROM match_replays r WHERE r.match_id = matches.id) AS has_replay
                FROM matches
                ORDER BY finished_at DESC
                LIMIT ? OFFSET ?`,
@@ -563,7 +576,8 @@ export class ParkDatabase {
   getMatchById(matchId: string): MatchRecord | null {
     const row = this.db
       .prepare(
-        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at,
+                EXISTS(SELECT 1 FROM match_replays r WHERE r.match_id = matches.id) AS has_replay
          FROM matches
          WHERE id = ?`,
       )
@@ -571,6 +585,43 @@ export class ParkDatabase {
     if (!row) return null;
     const reflectionMap = this.loadReflectionsForMatches([matchId]);
     return this.hydrateMatchRow(row, reflectionMap.get(matchId) ?? []);
+  }
+
+  saveMatchReplay(replay: MatchReplay, maxRetained = 500): void {
+    const payload = JSON.stringify(replay);
+    this.db
+      .prepare(
+        `INSERT INTO match_replays (match_id, game_id, replay_json, finished_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(match_id) DO UPDATE SET
+           game_id = excluded.game_id,
+           replay_json = excluded.replay_json,
+           finished_at = excluded.finished_at`,
+      )
+      .run(replay.matchId, replay.gameId, payload, replay.finishedAt);
+
+    if (maxRetained > 0) {
+      this.db
+        .prepare(
+          `DELETE FROM match_replays
+           WHERE match_id NOT IN (
+             SELECT match_id FROM match_replays ORDER BY finished_at DESC LIMIT ?
+           )`,
+        )
+        .run(maxRetained);
+    }
+  }
+
+  getMatchReplay(matchId: string): MatchReplay | null {
+    const row = this.db
+      .prepare('SELECT replay_json FROM match_replays WHERE match_id = ?')
+      .get(matchId) as Record<string, unknown> | undefined;
+    if (!row?.replay_json) return null;
+    try {
+      return JSON.parse(String(row.replay_json)) as MatchReplay;
+    } catch {
+      return null;
+    }
   }
 
   getTotals(): { totalTokens: number; totalMatches: number } {
