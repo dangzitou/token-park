@@ -37,6 +37,7 @@ export interface TurnClockMeta {
   undosRemaining?: number;
   maxUndos?: number;
   canUndo?: boolean;
+  undoNotice?: string;
 }
 
 export interface AgentDriver {
@@ -77,6 +78,9 @@ function appendClockPrompt(prompt: string, clockMeta?: TurnClockMeta): string {
   if (clockMeta.canUndo && (clockMeta.undosRemaining ?? 0) > 0) {
     const maxU = clockMeta.maxUndos ?? 3;
     out += `\n[Undo Rule / 悔棋规则] Each player has ${maxU} undo(s) per match (same for AI & humans). You have ${clockMeta.undosRemaining}/${maxU} left; if you realize your previous move was a blunder, submit action="UNDO" (or "悔棋") to take back the last round and replay.`;
+  }
+  if (clockMeta.undoNotice) {
+    out += `\n${clockMeta.undoNotice}`;
   }
   return out;
 }

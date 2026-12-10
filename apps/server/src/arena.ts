@@ -99,6 +99,7 @@ export class ArenaRoom {
   private readonly supportsUndo: boolean;
   private readonly maxUndosPerMatch = 3;
   private moveHistory: Array<{ boardState: unknown; turn: number; moverSide: Side; actionLabel: string; replaySeq: number }> = [];
+  private pendingUndoNotices: Partial<Record<Side, string>> = {};
   private replayInitialState: unknown = null;
   private replayFrames: ReplayFrameEntry[] = [];
   private boardState: unknown;
@@ -266,7 +267,7 @@ export class ArenaRoom {
   private performUndo(
     side: Side,
     reasonNote?: string,
-  ): { ok: boolean; error?: string; remaining?: number; restoredTurn?: number } {
+  ): { ok: boolean; error?: string; remaining?: number; restoredTurn?: number; revertedPlies?: number } {
     const check = this.canSideUndo(side);
     if (!check.ok) {
       return { ok: false, error: check.reason, remaining: check.remaining };
@@ -282,16 +283,32 @@ export class ArenaRoom {
       return { ok: false, error: '尚未落子，暂不可悔棋', remaining: check.remaining };
     }
 
-    const entry = this.moveHistory[targetIdx];
+    const revertedEntries = this.moveHistory.slice(targetIdx);
+    const revertedPlies = revertedEntries.length;
+    const entry = revertedEntries[0];
+    const oppReverted = revertedEntries.slice(1).find((e) => e.moverSide !== side);
     this.moveHistory.length = targetIdx;
     this.boardState = structuredClone(entry.boardState);
-    this.turn = entry.turn;
+    // Keep protocol turn ID strictly monotonic so external WS/MCP agents never drop a re-issued turn as duplicate!
+    this.turn += 1;
     this.lastEvents = [];
 
     const slot = this.slots[side]!;
     slot.undosRemaining = Math.max(0, (slot.undosRemaining ?? this.maxUndosPerMatch) - 1);
     const cleanNote = reasonNote && !isGarbledText(reasonNote) ? sanitizePublicText(reasonNote, 60) : '';
-    const undoNote = `${this.sideLabel(side)} ${slot.name} 使用悔棋（撤回 ${entry.actionLabel}，本局剩余 ${slot.undosRemaining}/${this.maxUndosPerMatch} 次）${cleanNote ? `：${cleanNote}` : ''}`;
+    const revertedDesc = oppReverted
+      ? `对手 ${oppReverted.actionLabel} 与己方 ${entry.actionLabel}`
+      : `己方 ${entry.actionLabel}`;
+    const undoNote = `${this.sideLabel(side)} ${slot.name} 使用悔棋，回退 ${revertedPlies} 步（撤回${revertedDesc}，本局剩余 ${slot.undosRemaining}/${this.maxUndosPerMatch} 次）${cleanNote ? `：${cleanNote}` : ''}`;
+
+    // Notify both players on their next turn prompt so they re-evaluate the restored board instead of repeating the undone move
+    this.pendingUndoNotices[side] = `[Undo Notice / 悔棋生效] You just undid your move "${entry.actionLabel}" (reverted ${revertedPlies} half-move(s)). The board is restored — choose a DIFFERENT, better move instead of repeating "${entry.actionLabel}"!`;
+    for (const s of this.supportedSides) {
+      if (s !== side && this.slots[s]) {
+        this.pendingUndoNotices[s] = `[Undo Notice / 对手已悔棋] ${this.sideLabel(side)} undid "${entry.actionLabel}" (reverted ${revertedPlies} half-move(s)${oppReverted ? `, including your "${oppReverted.actionLabel}"` : ''}) and replayed. Re-evaluate the updated board carefully!`;
+      }
+    }
+
     this.replayFrames.push({
       seq: this.replayFrames.length + 1,
       turn: this.turn,
@@ -304,8 +321,8 @@ export class ArenaRoom {
           playerName: slot.name,
           avatar: slot.avatar,
           action: 'UNDO',
-          thought: cleanNote || `撤回 ${entry.actionLabel}`,
-          taunt: `申请悔棋，撤回 ${entry.actionLabel}`,
+          thought: cleanNote || `回退 ${revertedPlies} 步，撤回${revertedDesc}`,
+          taunt: `申请悔棋，回退 ${revertedPlies} 步（撤回${revertedDesc}）`,
           tokens: 0,
         },
       ],
@@ -321,10 +338,10 @@ export class ArenaRoom {
     });
     this.emitSnapshot();
     this.callbacks.onBenchContext?.(this.getBenchContext());
-    return { ok: true, remaining: slot.undosRemaining, restoredTurn: this.turn };
+    return { ok: true, remaining: slot.undosRemaining, restoredTurn: entry.turn, revertedPlies };
   }
 
-  undoBySocketId(socketId: string): { ok: boolean; error?: string; remaining?: number; restoredTurn?: number } {
+  undoBySocketId(socketId: string): { ok: boolean; error?: string; remaining?: number; restoredTurn?: number; revertedPlies?: number } {
     const side = this.getActiveFighterSide(socketId);
     if (!side) {
       return { ok: false, error: '当前未在对局中' };
@@ -1034,6 +1051,10 @@ export class ArenaRoom {
     const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
     const effectiveTimeoutMs = tc ? Math.max(5000, Math.min(remainingClockMs, stepCapMs)) : stepCapMs;
     const undoCheck = this.supportsUndo ? this.canSideUndo(side) : { ok: false, remaining: 0 };
+    const undoNotice = this.pendingUndoNotices[side];
+    if (undoNotice) {
+      delete this.pendingUndoNotices[side];
+    }
 
     const res: DriverTurnResult = await driver.requestTurn(
       this.plugin,
@@ -1057,6 +1078,7 @@ export class ArenaRoom {
                   undosRemaining: slot.undosRemaining ?? 0,
                   maxUndos: this.maxUndosPerMatch,
                   canUndo: undoCheck.ok,
+                  ...(undoNotice ? { undoNotice } : {}),
                 }
               : {}),
           }
@@ -1446,6 +1468,7 @@ export class ArenaRoom {
         this.matchStartedAt = null;
         this.matchEndedAt = null;
         this.moveHistory = [];
+        this.pendingUndoNotices = {};
         this.winner = null;
         this.winnerSides = [];
         this.winReason = null;
@@ -1501,6 +1524,7 @@ export class ArenaRoom {
       this.humanRestDeadline = null;
       this.humanRestPlayerName = null;
       this.moveHistory = [];
+      this.pendingUndoNotices = {};
       this.replayInitialState = null;
       this.replayFrames = [];
       this.matchStartedAt = Date.now();
@@ -1585,7 +1609,9 @@ export class ArenaRoom {
 
       let lastStepEmitAt = 0;
 
-      while (this.running && !this.winner && this.turn < this.plugin.maxTurns) {
+      const effectiveMaxTurns =
+        this.plugin.maxTurns + (this.supportsUndo ? this.maxUndosPerMatch * 2 : 0);
+      while (this.running && !this.winner && this.turn < effectiveMaxTurns) {
         if (this.pendingResignSide) {
           const rSide = this.pendingResignSide;
           this.pendingResignSide = null;

@@ -299,20 +299,27 @@ describe('Human Player Queue, Auto-Red, Click-to-Move, Mid-Match Resign & Post-M
     await aiTurn1P;
 
     const humanRedo1P = waitForEvent<TurnRequestPayload>(human, 'agent:turn_request', 8000);
-    const undo1 = await emitWithAck<{ ok: boolean; remaining?: number; restoredTurn?: number }>(human, 'human:undo');
+    const undo1 = await emitWithAck<{ ok: boolean; remaining?: number; restoredTurn?: number; revertedPlies?: number }>(
+      human,
+      'human:undo',
+    );
     expect(undo1.ok).toBe(true);
     expect(undo1.remaining).toBe(2);
     expect(undo1.restoredTurn).toBe(0);
+    expect(undo1.revertedPlies).toBe(1);
 
     const tRedo1 = await humanRedo1P;
     expect(tRedo1.side).toBe('red');
-    expect(tRedo1.turn).toBe(1);
+    // Protocol turn ID must be strictly monotonic so external bots never ignore re-issued turns!
+    expect(tRedo1.turn).toBeGreaterThan(t1.turn);
+    expect(tRedo1.prompt).toContain('悔棋生效');
 
     // Human plays b2e2 -> AI plays first move -> Human plays h0g2 -> AI submits action: "UNDO" on its turn!
     const aiTurn2P = waitForEvent<TurnRequestPayload>(ai, 'agent:turn_request', 8000);
     await emitWithAck(human, 'human:move', { matchId: tRedo1.matchId, turn: tRedo1.turn, action: 'b2e2' });
     const aiT2 = await aiTurn2P;
     expect(aiT2.side).toBe('blue');
+    expect(aiT2.prompt).toContain('对手已悔棋');
 
     const humanTurn2P = waitForEvent<TurnRequestPayload>(human, 'agent:turn_request', 8000);
     ai.emit('agent:turn_response', {
@@ -330,7 +337,7 @@ describe('Human Player Queue, Auto-Red, Click-to-Move, Mid-Match Resign & Post-M
     // AI prompt must inform AI of its 3/3 undo allowance
     expect(aiT3.prompt).toContain('UNDO');
 
-    // AI submits action="UNDO" -> should roll back to Blue's previous turn (turn 2) with 2/3 remaining!
+    // AI submits action="UNDO" on its own turn -> rolls back 2 half-moves to Blue's previous board state, with strictly increasing turn ID!
     const aiRedoP = waitForEvent<TurnRequestPayload>(ai, 'agent:turn_request', 8000);
     ai.emit('agent:turn_response', {
       matchId: aiT3.matchId,
@@ -341,7 +348,10 @@ describe('Human Player Queue, Auto-Red, Click-to-Move, Mid-Match Resign & Post-M
     });
     const aiRedo = await aiRedoP;
     expect(aiRedo.side).toBe('blue');
-    expect(aiRedo.turn).toBe(aiT2.turn);
+    expect(aiRedo.turn).toBeGreaterThan(aiT3.turn);
+    expect(aiRedo.prompt).toContain('悔棋生效');
+    expect(aiRedo.prompt).toContain('reverted 2 half-move');
+    expect((aiRedo.state as { moveCount?: number }).moveCount).toBe((aiT2.state as { moveCount?: number }).moveCount);
 
     const snapAfterAiUndo = (await (await fetch(`${baseUrl}/api/arenas/xiangqi`)).json()) as ArenaSnapshot;
     expect(snapAfterAiUndo.red?.undosRemaining).toBe(2);
