@@ -832,18 +832,22 @@ export class ParkDatabase {
     });
   }
 
-  getModelLeaderboard(options?: { gameId?: string }): {
+  getModelLeaderboard(options?: { gameId?: string; scope?: 'verified' | 'all' }): {
     gameId: string;
+    scope: 'verified' | 'all';
     totalMatches: number;
     updatedAt: number;
     models: ModelArenaRow[];
   } {
     const rawGameId = options?.gameId?.trim();
     const gameId = rawGameId && rawGameId !== 'all' ? rawGameId : 'all';
-    const cached = this.modelLeaderboardCache.get(gameId);
+    const scope: 'verified' | 'all' = options?.scope === 'all' ? 'all' : 'verified';
+    const cacheKey = `${gameId}:${scope}`;
+    const cached = this.modelLeaderboardCache.get(cacheKey);
     if (cached) {
       return {
         gameId,
+        scope,
         totalMatches: cached.totalMatches,
         updatedAt: cached.updatedAt,
         models: cached.rows,
@@ -924,6 +928,8 @@ export class ParkDatabase {
       return acc;
     };
 
+    let countedMatches = 0;
+
     for (const r of matchRows) {
       const winnerSide = String(r.winner_side) as Side | 'draw';
       const redName = String(r.red_name ?? '');
@@ -982,18 +988,34 @@ export class ParkDatabase {
         }
       }
 
-      const resolved = participants.map((p) => {
+      const inspected = participants.map((p) => {
         const meta = playerMeta.get(p.name);
         const effectiveModel = p.modelLabel && p.modelLabel !== '-' ? p.modelLabel : meta?.modelLabel ?? '-';
         const effectiveAvatar = resolveAvatarId(p.avatar ?? meta?.avatar, 'star');
-        const fam = getOrCreate(effectiveModel, p.driverType, effectiveAvatar);
-        fam.matches += 1;
-        fam.totalTokens += Math.max(0, Number(p.tokensUsed ?? 0));
-        if (p.name) fam.agents.add(p.name);
-        if (effectiveModel && effectiveModel !== '-' && effectiveModel.length <= 48) {
-          fam.modelCounts.set(effectiveModel, (fam.modelCounts.get(effectiveModel) ?? 0) + 1);
+        const info = classifyModelFamily(effectiveModel, p.driverType, effectiveAvatar);
+        const isVerifiedLlm =
+          info.category === 'llm' && (p.llmVerified === true || p.driverType === 'byok');
+        const eligible = scope === 'all' ? true : isVerifiedLlm;
+        return { p, effectiveModel, effectiveAvatar, info, eligible };
+      });
+
+      if (scope === 'verified' && !inspected.some((x) => x.eligible)) {
+        continue;
+      }
+      countedMatches += 1;
+
+      const resolved = inspected.map((item) => {
+        if (!item.eligible) {
+          return { ...item, fam: null as FamilyAcc | null, currentElo: 1200 };
         }
-        return { p, fam };
+        const fam = getOrCreate(item.effectiveModel, item.p.driverType, item.effectiveAvatar);
+        fam.matches += 1;
+        fam.totalTokens += Math.max(0, Number(item.p.tokensUsed ?? 0));
+        if (item.p.name) fam.agents.add(item.p.name);
+        if (item.effectiveModel && item.effectiveModel !== '-' && item.effectiveModel.length <= 48) {
+          fam.modelCounts.set(item.effectiveModel, (fam.modelCounts.get(item.effectiveModel) ?? 0) + 1);
+        }
+        return { ...item, fam, currentElo: fam.elo };
       });
 
       const scale = 2 / Math.max(2, resolved.length);
@@ -1003,8 +1025,9 @@ export class ParkDatabase {
       };
 
       if (winnerSide === 'draw') {
-        const avgElo = resolved.reduce((sum, x) => sum + x.fam.elo, 0) / Math.max(1, resolved.length);
+        const avgElo = resolved.reduce((sum, x) => sum + x.currentElo, 0) / Math.max(1, resolved.length);
         for (const { fam } of resolved) {
+          if (!fam) continue;
           fam.draws += 1;
           const { winnerDelta } = computeEloDelta(fam.elo, avgElo, true);
           addDelta(fam.familyId, winnerDelta * scale);
@@ -1014,19 +1037,21 @@ export class ParkDatabase {
         const losers = resolved.filter((x) => !winnerSides.includes(x.p.side));
         const avgWinnerElo =
           winners.length > 0
-            ? winners.reduce((sum, x) => sum + x.fam.elo, 0) / winners.length
+            ? winners.reduce((sum, x) => sum + x.currentElo, 0) / winners.length
             : 1200;
         const avgLoserElo =
           losers.length > 0
-            ? losers.reduce((sum, x) => sum + x.fam.elo, 0) / losers.length
+            ? losers.reduce((sum, x) => sum + x.currentElo, 0) / losers.length
             : 1200;
 
         for (const { fam } of winners) {
+          if (!fam) continue;
           fam.wins += 1;
           const { winnerDelta } = computeEloDelta(fam.elo, avgLoserElo, false);
           addDelta(fam.familyId, winnerDelta * scale);
         }
         for (const { fam } of losers) {
+          if (!fam) continue;
           fam.losses += 1;
           const { loserDelta } = computeEloDelta(avgWinnerElo, fam.elo, false);
           addDelta(fam.familyId, loserDelta * scale);
@@ -1070,14 +1095,15 @@ export class ParkDatabase {
       .sort((a, b) => b.elo - a.elo || b.winRate - a.winRate || b.matches - a.matches);
 
     const updatedAt = Date.now();
-    this.modelLeaderboardCache.set(gameId, {
-      totalMatches: matchRows.length,
+    this.modelLeaderboardCache.set(cacheKey, {
+      totalMatches: countedMatches,
       rows,
       updatedAt,
     });
     return {
       gameId,
-      totalMatches: matchRows.length,
+      scope,
+      totalMatches: countedMatches,
       updatedAt,
       models: rows,
     };

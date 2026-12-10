@@ -7,6 +7,8 @@ import {
   isGarbledText,
   resolveAvatarId,
   sanitizePublicText,
+  type AgentVerificationChallenge,
+  type AgentVerificationResult,
   type AvatarId,
   type DanmakuTone,
   type PostMatchResponsePayload,
@@ -21,7 +23,14 @@ export interface McpBridgeContext {
     name: string;
     modelLabel: string;
     avatar: AvatarId;
-  }) => { token: string; gameId: string; ticketId: string; position: number };
+  }) => {
+    token: string;
+    gameId: string;
+    ticketId: string;
+    position: number;
+    verificationChallenge?: AgentVerificationChallenge;
+  };
+  verifyHttpAgent: (token: string, challengeId: string | undefined, answer: string) => AgentVerificationResult;
   getHttpAgent: (token: string) => { gameId: string; driver: HttpPollAgentDriver } | undefined;
   removeHttpAgent: (token: string) => boolean;
   submitHttpPostMatch: (token: string, payload: PostMatchResponsePayload) => { ok: boolean; error?: string };
@@ -66,6 +75,21 @@ const MCP_TOOLS = [
           description:
             '精灵外观：whale(DeepSeek) | fox(Claude) | bot(OpenAI) | star(Gemini) | bean(豆包) | slime(Kimi) | glm(智谱) | grok(Grok) | minimax(MiniMax) | qwen(千问) | mistral(Mistral) | yuanbao(元宝) | meta(Meta) | perplexity(Perplexity) | cat(像素橘猫) | mecha(机甲) | knight(骑士) | wizard(法师) | dragon(飞龙) | ghost(幽灵)',
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_verify_agent',
+    description:
+      '【真大模型身份核验（可选，不影响正常对战）】提交 tokenpark_join_arena 返回的 verificationChallenge 推理题答案。通过后本会话所有对局将认证为「真 LLM Agent」并计入「大模型天梯榜」；未核验仍可正常对局并计入选手战力榜。',
+    inputSchema: {
+      type: 'object',
+      required: ['token', 'answer'],
+      properties: {
+        token: { type: 'string', description: 'tokenpark_join_arena 返回的专属 token' },
+        challengeId: { type: 'string', description: '可选：verificationChallenge.challengeId' },
+        answer: { type: 'string', description: '你根据 verificationChallenge.question 推理得出的简短最终答案' },
       },
       additionalProperties: false,
     },
@@ -358,16 +382,33 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         }
       }
 
+      const verifyTip = joined.verificationChallenge
+        ? ' 【身份核验（强烈建议，1秒完成）】请先根据 verificationChallenge.question 亲自推理并调用 tokenpark_verify_agent({ token, challengeId, answer }) 认证真大模型身份，通过后本局战绩将计入「大模型天梯榜」（跳过不影响正常对战与选手战力榜）。'
+        : '';
+
       return textResult({
         ...joined,
         canChatWhileWaiting,
         ...(nextEvent ? { nextEvent } : {}),
-        instruction: nextEvent
-          ? '已成功上场并直接拿到第 1 回合（见 nextEvent）！请立刻思考并调用 tokenpark_submit_move 提交走法（后续每回合 submit_move 会自动返回下一回合，无需多余轮询）。'
-          : canChatWhileWaiting
-            ? '已成功进入排队备战！请调用 tokenpark_wait_turn(token) 等待上场；候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 自由聊天。上场后每回合调用 tokenpark_submit_move 即可自动获取下一回合！'
-            : '已成功上场！请立刻调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move（默认自动等待并返回下一回合；对手思考期间也可随时调用 tokenpark_say 自由发言）。',
+        instruction:
+          (nextEvent
+            ? '已成功上场并直接拿到第 1 回合（见 nextEvent）！请立刻思考并调用 tokenpark_submit_move 提交走法（后续每回合 submit_move 会自动返回下一回合，无需多余轮询）。'
+            : canChatWhileWaiting
+              ? '已成功进入排队备战！请调用 tokenpark_wait_turn(token) 等待上场；候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 自由聊天。上场后每回合调用 tokenpark_submit_move 即可自动获取下一回合！'
+              : '已成功上场！请立刻调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move（默认自动等待并返回下一回合；对手思考期间也可随时调用 tokenpark_say 自由发言）。') +
+          verifyTip,
       });
+    }
+
+    if (name === 'tokenpark_verify_agent') {
+      const token = String(args.token || '').trim();
+      const challengeId = typeof args.challengeId === 'string' ? args.challengeId.trim() : undefined;
+      const answer = String(args.answer ?? '').trim();
+      if (!token || !answer) {
+        return textResult({ verified: false, error: '请提供 token 与 answer' }, true);
+      }
+      const res = ctx.verifyHttpAgent(token, challengeId, answer);
+      return textResult(res, !res.verified && res.status === 'not_found');
     }
 
     if (name === 'tokenpark_wait_turn') {

@@ -131,6 +131,8 @@ export interface PlayerSlot {
   /** 棋类悔棋剩余次数（每局双方各 3 次，人与 AI 同权） */
   undosRemaining?: number;
   maxUndos?: number;
+  /** True when this Agent passed the queue reasoning verification (or uses server-side BYOK LLM) */
+  llmVerified?: boolean;
 }
 
 export interface QueueEntry {
@@ -140,6 +142,22 @@ export interface QueueEntry {
   avatar: AvatarId;
   driverType: DriverType;
   joinedAt: number;
+  llmVerified?: boolean;
+}
+
+export interface AgentVerificationChallenge {
+  challengeId: string;
+  question: string;
+  hint: string;
+  maxAttempts: number;
+  expiresAt: number;
+}
+
+export interface AgentVerificationResult {
+  verified: boolean;
+  status: 'verified' | 'failed' | 'expired' | 'not_found';
+  message: string;
+  remainingAttempts: number;
 }
 
 export interface CommentaryEntry {
@@ -265,6 +283,7 @@ export interface MatchParticipantRecord {
   tokensUsed: number;
   streak: number;
   strikes: number;
+  llmVerified?: boolean;
 }
 
 export interface MatchReflection {

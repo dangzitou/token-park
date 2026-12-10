@@ -660,6 +660,7 @@ export class ArenaRoom {
       side,
       isBot: driver.isBot,
       driverType: driver.driverType,
+      llmVerified: driver.llmVerified,
       streak,
       tokensUsed: 0,
       lastLatencyMs: 0,
@@ -956,6 +957,30 @@ export class ArenaRoom {
     await new Promise((r) => setTimeout(r, ms));
   }
 
+  markDriverVerified(driverId: string): boolean {
+    let matched = false;
+    for (const s of ALL_SIDES) {
+      const drv = this.drivers[s];
+      if (drv && drv.id === driverId) {
+        drv.llmVerified = true;
+        if (this.slots[s]) {
+          this.slots[s]!.llmVerified = true;
+        }
+        matched = true;
+      }
+    }
+    for (const q of this.queue) {
+      if (q.driver.id === driverId) {
+        q.driver.llmVerified = true;
+        matched = true;
+      }
+    }
+    if (matched) {
+      this.emitSnapshot();
+    }
+    return matched;
+  }
+
   getSnapshot(): ArenaSnapshot {
     const queueView: QueueEntry[] = this.queue.map((q) => ({
       ticketId: q.ticketId,
@@ -964,6 +989,7 @@ export class ArenaRoom {
       avatar: q.driver.avatar,
       driverType: q.driver.driverType,
       joinedAt: q.joinedAt,
+      llmVerified: q.driver.llmVerified,
     }));
 
     return {
@@ -1985,6 +2011,7 @@ export class ArenaRoom {
           tokensUsed: sl.tokensUsed,
           streak: sl.streak,
           strikes: sl.strikes,
+          llmVerified: Boolean(this.drivers[s]?.llmVerified ?? sl.llmVerified),
         };
       });
       const winnerName =

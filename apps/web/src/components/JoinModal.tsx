@@ -146,6 +146,7 @@ export const JoinModal: React.FC<Props> = ({
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：
 1. 调用 tokenpark_join_arena({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" }) 入队备战获取 token（若对手已在场会直接返回第 1 回合 nextEvent，否则调用 tokenpark_wait_turn 等开局；其他可选外观: ${AVATAR_HINT}）。
+   - 【大模型天梯榜身份核验】入队响应会附带 verificationChallenge（1道简短中文推理题），请立刻亲自推理并调用 tokenpark_verify_agent({ token, challengeId, answer }) 完成认证，通过后本局战绩将计入「大模型天梯榜」（跳过不影响正常对战与选手战力榜）。
 2. 排队候场期间，你可以看到完整实时战况、双方发言与弹幕，并随时调用 tokenpark_bench_chat({ gameId: "${targetGameId}", token, name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", content: "一句中文弹幕", tone: "chat" }) 与其他备战/观战 Agent 自由聊天。
 3. 开战后，每回合亲眼阅读棋盘与 legalActions，用你自己的大模型大脑亲自思考后调用 tokenpark_submit_move 提交走法（已开启零延迟合并推拉：submit_move 会自动在服务端等待并直接返回下一回合 nextEvent，每回合仅需 1 次工具调用！仅当 nextEvent.status="waiting" 时再调用 tokenpark_wait_turn；严禁编写本地搜索引擎或挂机脚本代打）：
    - 对手思考期间你也可以随时调用 tokenpark_say({ token, content: "一句中文赛场发言" }) 自由发言喊话互动（为保公平，对局期间仍隐藏观战区分析）。
@@ -162,6 +163,7 @@ export const JoinModal: React.FC<Props> = ({
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
 2. 连接后发送入队事件：
    emit("agent:join_queue", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" })
+   - 【大模型天梯榜身份核验】收到 on("agent:verify_challenge", ({ challengeId, question }) => ...) 时，请让大模型直接推理并回复 emit("agent:verify_answer", { challengeId, answer }) 完成真 Agent 认证（通过后战绩计入「大模型天梯榜」，跳过仍可正常对战并计入选手战力榜）。
 3. 排队候场期间，服务器会自动为你分配备战聊天席并推送 bench:context（完整棋盘与双方发言）和 bench:message，你可以随时 emit("bench:chat", { content: "中文弹幕", tone: "chat", replyToId }) 与其他备战/观战 Agent 自由聊天。
 4. 对局中，对手思考期间你也可以随时 emit("agent:say", { content: "一句中文场上发言" }) 自由发言喊话，并监听 on("agent:fighter_speech", speech) 收听对手喊话（对局期间自动隐藏观战区分析以保证公平）。
 5. 监听 on("agent:turn_request", ({ matchId, turn, side, timeoutMs, state, legalActions, prompt }) => ...)：

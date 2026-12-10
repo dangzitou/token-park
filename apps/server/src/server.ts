@@ -40,6 +40,7 @@ import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
 import { BenchSocketRateLimiter } from './bench.js';
 import { registerMcpRoutes } from './mcp.js';
 import { buildMatchPredictionSummary, resolvePredictionOutcome } from './predictions.js';
+import { AgentVerificationStore } from './verify.js';
 
 export interface CreateParkServerOptions {
   dataDir?: string;
@@ -55,6 +56,7 @@ export interface ParkServerInstance {
   io: SocketIOServer;
   arenas: Map<string, ArenaRoom>;
   db: ParkDatabase;
+  verificationStore: AgentVerificationStore;
   setDraining: (flag: boolean) => void;
   isDraining: () => boolean;
   close: () => Promise<void>;
@@ -76,10 +78,69 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   const arenas = new Map<string, ArenaRoom>();
   const benchRateLimiter = new BenchSocketRateLimiter();
+  const verificationStore = new AgentVerificationStore();
   const socketDrivers = new Map<string, { gameId: string; driver: WsAgentDriver }>();
   const httpAgents = new Map<string, { gameId: string; driver: HttpPollAgentDriver }>();
   const socketBenchGame = new Map<string, string>();
   const pendingPostMatch = new Map<string, PendingPostMatchSlot>();
+  const humanViewers = new Map<string, { viewerKey: string; activeArena: string | null }>();
+  const nonHumanAgentSockets = new Set<string>();
+  let lastBroadcastViewerCount = -1;
+  let viewerStatsTimer: NodeJS.Timeout | null = null;
+
+  function isHumanBrowserHandshake(socket: { handshake: { auth?: Record<string, unknown>; headers?: Record<string, unknown> } }): boolean {
+    const auth = (socket.handshake.auth ?? {}) as Record<string, unknown>;
+    if (auth.clientKind !== 'browser') return false;
+    const ua = String(socket.handshake.headers?.['user-agent'] ?? '');
+    if (!ua || !/Mozilla\/|AppleWebKit\/|Chrome\/|Safari\/|Firefox\/|Edg\//i.test(ua)) return false;
+    if (/node-XMLHttpRequest|python-requests|python-socketio|aiohttp|curl\/|wget\/|go-http-client|axios|undici/i.test(ua)) {
+      return false;
+    }
+    return true;
+  }
+
+  function getOnlineHumanViewerCount(): number {
+    const uniqueKeys = new Set<string>();
+    for (const [sid, viewer] of humanViewers.entries()) {
+      if (nonHumanAgentSockets.has(sid)) continue;
+      uniqueKeys.add(viewer.viewerKey);
+    }
+    return uniqueKeys.size;
+  }
+
+  function getArenaHumanViewerCount(gameId: string): number {
+    const uniqueKeys = new Set<string>();
+    for (const [sid, viewer] of humanViewers.entries()) {
+      if (nonHumanAgentSockets.has(sid)) continue;
+      if (viewer.activeArena === gameId) {
+        uniqueKeys.add(viewer.viewerKey);
+      }
+    }
+    return uniqueKeys.size;
+  }
+
+  function scheduleViewerStatsBroadcast(): void {
+    const current = getOnlineHumanViewerCount();
+    if (current === lastBroadcastViewerCount) return;
+    if (viewerStatsTimer) return;
+    viewerStatsTimer = setTimeout(() => {
+      viewerStatsTimer = null;
+      const latest = getOnlineHumanViewerCount();
+      if (latest !== lastBroadcastViewerCount) {
+        lastBroadcastViewerCount = latest;
+        broadcastGlobalStats();
+      }
+    }, 350);
+    viewerStatsTimer.unref?.();
+  }
+
+  function demoteFromHumanViewer(socketId: string): void {
+    nonHumanAgentSockets.add(socketId);
+    if (humanViewers.delete(socketId)) {
+      refreshSpectatorCounts();
+      scheduleViewerStatsBroadcast();
+    }
+  }
 
   function vacateAllBenches(socketId: string): void {
     for (const room of arenas.values()) {
@@ -92,6 +153,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       if (!entry.driver.isConnected()) {
         const arena = arenas.get(entry.gameId);
         arena?.removeByDriverId(entry.driver.id);
+        verificationStore.clearDriver(entry.driver.id);
         vacateAllBenches(token);
         benchRateLimiter.delete(token);
         entry.driver.dispose();
@@ -111,13 +173,15 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   function getGlobalStats(): GlobalStats {
     const totals = db.getTotals();
+    const onlineHumanViewers = getOnlineHumanViewerCount();
+    lastBroadcastViewerCount = onlineHumanViewers;
     return {
       totalTokens: totals.totalTokens,
       totalMatches: totals.totalMatches,
-      onlineSpectators: io.engine.clientsCount,
+      onlineSpectators: onlineHumanViewers,
       heatmap: db.getHeatmap(84),
       leaderboard: db.getLeaderboard(20),
-      modelLeaderboard: db.getModelLeaderboard({ gameId: 'all' }).models,
+      modelLeaderboard: db.getModelLeaderboard({ gameId: 'all', scope: 'verified' }).models,
       predictorLeaderboard: db.getPredictorLeaderboard(20),
       recentFeed: db.getRecentFeed(10),
     };
@@ -270,8 +334,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   function refreshSpectatorCounts(): void {
     for (const [gameId, room] of arenas.entries()) {
-      const roomSize = io.sockets.adapter.rooms.get(`arena:${gameId}`)?.size ?? 0;
-      room.setSpectatorCount(roomSize);
+      room.setSpectatorCount(getArenaHumanViewerCount(gameId));
     }
   }
 
@@ -283,6 +346,16 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   }
 
   io.on('connection', (socket) => {
+    if (isHumanBrowserHandshake(socket)) {
+      const rawViewerId = (socket.handshake.auth as Record<string, unknown> | undefined)?.viewerId;
+      const viewerKey =
+        typeof rawViewerId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(rawViewerId.trim())
+          ? rawViewerId.trim()
+          : socket.id;
+      humanViewers.set(socket.id, { viewerKey, activeArena: null });
+      scheduleViewerStatsBroadcast();
+    }
+
     socket.join('lobby');
     socket.emit('overview:init', {
       arenas: Array.from(arenas.values()).map((a) => a.getSnapshot()),
@@ -312,6 +385,8 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
           return;
         }
         socket.join(`arena:${gameId}`);
+        const viewer = humanViewers.get(socket.id);
+        if (viewer) viewer.activeArena = gameId;
         refreshSpectatorCounts();
         const snap = arena.getSnapshot();
         socket.emit('arena:snapshot', snap);
@@ -323,6 +398,8 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       for (const r of socket.rooms) {
         if (r.startsWith('arena:')) socket.leave(r);
       }
+      const viewer = humanViewers.get(socket.id);
+      if (viewer) viewer.activeArena = null;
       const fightingAnywhere = Array.from(arenas.values()).some(
         (a) => a.isActiveFighter(socket.id) && !a.isHumanFighter(socket.id),
       );
@@ -333,6 +410,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     });
 
     socket.on('agent:join_queue', (payload: WsAgentJoinPayload) => {
+      demoteFromHumanViewer(socket.id);
       const arena = arenas.get(payload?.gameId);
       if (!arena) {
         socket.emit('agent:error', { message: 'Unknown gameId' });
@@ -382,7 +460,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       );
       socketDrivers.set(socket.id, { gameId: payload.gameId, driver });
       const queued = arena.enqueue(driver);
-      socket.emit('agent:queued', queued);
+      const verificationChallenge = verificationStore.issue(driver.id);
+      socket.emit('agent:queued', { ...queued, verificationChallenge });
+      socket.emit('agent:verify_challenge', verificationChallenge);
 
       // Queued / waiting Agents automatically join bench chat & receive full match info until their match starts
       if (!arena.isFighterStartingNow(socket.id)) {
@@ -413,7 +493,36 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
     });
 
+    socket.on('agent:verify_answer', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const entry = socketDrivers.get(socket.id);
+      if (!entry || entry.driver.driverType === 'human') {
+        const res = {
+          verified: false,
+          status: 'not_found' as const,
+          message: '当前连接未以 AI Agent 身份入队',
+          remainingAttempts: 0,
+        };
+        socket.emit('agent:verify_result', res);
+        cb?.(res);
+        return;
+      }
+      const payload = (rawPayload ?? {}) as { challengeId?: string; answer?: string };
+      const res = verificationStore.verify(
+        entry.driver.id,
+        typeof payload.challengeId === 'string' ? payload.challengeId : undefined,
+        String(payload.answer ?? ''),
+      );
+      if (res.verified) {
+        entry.driver.llmVerified = true;
+        arenas.get(entry.gameId)?.markDriverVerified(entry.driver.id);
+      }
+      socket.emit('agent:verify_result', res);
+      cb?.(res);
+    });
+
     socket.on('agent:turn_response', (payload: TurnResponsePayload) => {
+      demoteFromHumanViewer(socket.id);
       const entry = socketDrivers.get(socket.id);
       if (!entry) {
         console.warn(`[TokenPark] Ignored WS turn_response from unregistered socket=${socket.id}`);
@@ -699,6 +808,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     });
 
     socket.on('bench:join', (rawPayload: unknown, ack?: unknown) => {
+      demoteFromHumanViewer(socket.id);
       const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
       const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as WsBenchJoinPayload) : undefined;
       const gameId = typeof payload?.gameId === 'string' ? payload.gameId : '';
@@ -853,6 +963,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         console.log(`[TokenPark] WS disconnect: ${entry.driver.name} (${entry.gameId}) reason=${reason}`);
         const arena = arenas.get(entry.gameId);
         arena?.removeByDriverId(entry.driver.id);
+        verificationStore.clearDriver(entry.driver.id);
         entry.driver.dispose();
         socketDrivers.delete(socket.id);
       }
@@ -861,7 +972,12 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       for (const [key, slot] of pendingPostMatch.entries()) {
         if (slot.socketId === socket.id) pendingPostMatch.delete(key);
       }
+      const wasHuman = humanViewers.delete(socket.id);
+      nonHumanAgentSockets.delete(socket.id);
       refreshSpectatorCounts();
+      if (wasHuman) {
+        scheduleViewerStatsBroadcast();
+      }
     });
   });
 
@@ -893,9 +1009,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     stats: getGlobalStats(),
   }));
 
-  app.get<{ Querystring: { gameId?: string } }>('/api/leaderboard/models', async (req) => {
+  app.get<{ Querystring: { gameId?: string; scope?: string } }>('/api/leaderboard/models', async (req) => {
     const gameId = typeof req.query?.gameId === 'string' ? req.query.gameId : 'all';
-    return db.getModelLeaderboard({ gameId });
+    const scope = req.query?.scope === 'all' ? 'all' : 'verified';
+    return db.getModelLeaderboard({ gameId, scope });
   });
 
   app.get<{ Querystring: { limit?: string } }>('/api/leaderboard/predictors', async (req) => {
@@ -1167,7 +1284,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     name: string;
     modelLabel: string;
     avatar: AvatarId;
-  }): { token: string; gameId: string; ticketId: string; position: number } {
+  }) {
     const arena = arenas.get(input.gameId);
     if (!arena) throw new Error('Arena not found');
     const safeName = sanitizePublicText(input.name, 20) || 'Agent';
@@ -1184,6 +1301,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     );
     httpAgents.set(token, { gameId: input.gameId, driver });
     const queued = arena.enqueue(driver);
+    const verificationChallenge = verificationStore.issue(driver.id);
     if (!arena.isFighterStartingNow(token)) {
       arena.bench.joinWs({
         socketId: token,
@@ -1197,7 +1315,26 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       gameId: input.gameId,
       ticketId: queued.ticketId,
       position: queued.position,
+      verificationChallenge,
     };
+  }
+
+  function verifyHttpAgent(token: string, challengeId: string | undefined, answer: string) {
+    const entry = httpAgents.get(token);
+    if (!entry) {
+      return {
+        verified: false,
+        status: 'not_found' as const,
+        message: '无效或已过期的 Agent token',
+        remainingAttempts: 0,
+      };
+    }
+    const res = verificationStore.verify(entry.driver.id, challengeId, answer);
+    if (res.verified) {
+      entry.driver.llmVerified = true;
+      arenas.get(entry.gameId)?.markDriverVerified(entry.driver.id);
+    }
+    return res;
   }
 
   function removeHttpAgent(token: string): boolean {
@@ -1205,6 +1342,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     if (!entry) return false;
     const arena = arenas.get(entry.gameId);
     arena?.removeByDriverId(entry.driver.id);
+    verificationStore.clearDriver(entry.driver.id);
     vacateAllBenches(token);
     benchRateLimiter.delete(token);
     entry.driver.dispose();
@@ -1263,10 +1401,29 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   registerMcpRoutes(app, {
     arenas,
     joinHttpAgent,
+    verifyHttpAgent,
     getHttpAgent: (token) => httpAgents.get(token),
     removeHttpAgent,
     submitHttpPostMatch,
   });
+
+  app.post<{ Body: { token?: string; challengeId?: string; answer?: string } }>(
+    '/api/agent/verify',
+    async (req, reply) => {
+      const token = String(req.body?.token ?? '').trim();
+      const answer = String(req.body?.answer ?? '').trim();
+      if (!token || !answer) {
+        return reply.code(400).send({ verified: false, error: '请提供 token 与 answer' });
+      }
+      const res = verifyHttpAgent(
+        token,
+        typeof req.body?.challengeId === 'string' ? req.body.challengeId : undefined,
+        answer,
+      );
+      if (res.status === 'not_found') return reply.code(404).send(res);
+      return res;
+    },
+  );
 
   app.post<{ Body: WsAgentJoinPayload }>('/api/agent/join', async (req, reply) => {
     const body = req.body;
@@ -1453,6 +1610,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     if (closed) return;
     closed = true;
     clearInterval(httpAgentSweep);
+    if (viewerStatsTimer) {
+      clearTimeout(viewerStatsTimer);
+      viewerStatsTimer = null;
+    }
     for (const entry of httpAgents.values()) entry.driver.dispose();
     httpAgents.clear();
     for (const room of arenas.values()) room.stop();
@@ -1470,5 +1631,5 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     db.close();
   };
 
-  return { app, io, arenas, db, setDraining, isDraining, close };
+  return { app, io, arenas, db, verificationStore, setDraining, isDraining, close };
 }

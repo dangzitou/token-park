@@ -47,6 +47,7 @@ export interface AgentDriver {
   readonly avatar: AvatarId;
   readonly isBot: boolean;
   readonly driverType: DriverType;
+  llmVerified: boolean;
   isConnected(): boolean;
   cancelPendingTurn?(): void;
   requestTurn(
@@ -115,6 +116,7 @@ export function validateExternalBaseUrl(rawUrl: string): string {
 export class BotDriver implements AgentDriver {
   readonly isBot = true;
   readonly driverType: DriverType = 'bot';
+  llmVerified = false;
 
   constructor(
     public readonly id: string,
@@ -188,6 +190,7 @@ export interface ByokConfig {
 export class ByokDriver implements AgentDriver {
   readonly isBot = false;
   readonly driverType: DriverType = 'byok';
+  llmVerified = true;
   readonly id: string;
   readonly name: string;
   readonly modelLabel: string;
@@ -498,6 +501,7 @@ export class ByokDriver implements AgentDriver {
 export class WsAgentDriver implements AgentDriver {
   readonly isBot = false;
   readonly driverType: DriverType;
+  llmVerified = false;
   private pendingResolve: ((res: DriverTurnResult) => void) | null = null;
   private pendingTurnReq: TurnRequestPayload | null = null;
   private pendingMatchId = '';
@@ -843,6 +847,7 @@ export type HttpPollEvent =
 export class HttpPollAgentDriver implements AgentDriver {
   readonly isBot = false;
   readonly driverType: DriverType = 'ws';
+  llmVerified = false;
   private alive = true;
   private lastSeenAt = Date.now();
   private currentMatchId: string | null = null;

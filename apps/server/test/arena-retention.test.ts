@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import {
   classifyModelFamily,
+  type AgentVerificationChallenge,
+  type AgentVerificationResult,
+  type GlobalStats,
   type MatchPredictionSummary,
   type ModelArenaRow,
   type PredictionSettlementEvent,
@@ -197,6 +200,17 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
       watcher.on('prediction:update', handler);
     });
 
+    // Red (DeepSeek) answers the queue verification challenge as a real LLM Agent;
+    // Blue (Claude script) ignores it — Blue can STILL play and earn Player ELO,
+    // but ONLY verified Red enters the official Model Arena Leaderboard!
+    red.once('agent:verify_challenge', (challenge: AgentVerificationChallenge) => {
+      const expected = server.verificationStore._peekExpectedForTest(challenge.challengeId);
+      if (expected && expected[0]) {
+        red.emit('agent:verify_answer', { challengeId: challenge.challengeId, answer: expected[0] });
+      }
+    });
+    const redVerifyPromise = waitForEvent<AgentVerificationResult>(red, 'agent:verify_result', 10_000);
+
     red.emit('agent:join_queue', {
       gameId: 'gomoku',
       name: 'DeepSeek棋圣',
@@ -205,10 +219,13 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     });
     blue.emit('agent:join_queue', {
       gameId: 'gomoku',
-      name: 'Claude棋手',
+      name: 'Claude脚本号',
       modelLabel: 'claude-sonnet-4',
       avatar: 'fox',
     });
+
+    const redVerifyRes = await redVerifyPromise;
+    expect(redVerifyRes.verified).toBe(true);
 
     const openSummary = await openPredictionPromise;
     expect(openSummary.earlyBird).toBe(true);
@@ -280,17 +297,32 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     expect(predLb.predictors[0].wonBets).toBe(1);
     expect((predLb.predictors[0] as unknown as Record<string, unknown>).token).toBeUndefined();
 
-    // 7. Verify Model Arena Leaderboard (overall & filtered by gomoku vs xiangqi)
-    const modelAll = (
+    // 7. Verify Model Arena Leaderboard:
+    // - Default scope=verified ONLY includes verified real LLM DeepSeek (excludes unverified script Blue!)
+    const modelVerified = (
       await server.app.inject({ method: 'GET', url: '/api/leaderboard/models?gameId=all' })
-    ).json() as { totalMatches: number; models: ModelArenaRow[] };
-    expect(modelAll.totalMatches).toBe(1);
-    expect(modelAll.models[0].familyId).toBe('deepseek');
-    expect(modelAll.models[0].wins).toBe(1);
-    expect(modelAll.models[0].winRate).toBe(100);
-    expect(modelAll.models[0].elo).toBeGreaterThan(1200);
+    ).json() as { scope: string; totalMatches: number; models: ModelArenaRow[] };
+    expect(modelVerified.scope).toBe('verified');
+    expect(modelVerified.totalMatches).toBe(1);
+    expect(modelVerified.models).toHaveLength(1);
+    expect(modelVerified.models[0].familyId).toBe('deepseek');
+    expect(modelVerified.models[0].wins).toBe(1);
+    expect(modelVerified.models[0].winRate).toBe(100);
+    expect(modelVerified.models[0].elo).toBeGreaterThan(1200);
+
+    // - scope=all includes both DeepSeek and unverified Blue for historical comparison
+    const modelAll = (
+      await server.app.inject({ method: 'GET', url: '/api/leaderboard/models?gameId=all&scope=all' })
+    ).json() as { scope: string; totalMatches: number; models: ModelArenaRow[] };
+    expect(modelAll.scope).toBe('all');
+    expect(modelAll.models).toHaveLength(2);
     expect(modelAll.models[1].familyId).toBe('claude');
-    expect(modelAll.models[1].losses).toBe(1);
+
+    // - Unverified Blue STILL appears in Player ELO leaderboard (does not hurt normal play!)
+    const overviewAfter = (await server.app.inject({ method: 'GET', url: '/api/overview' })).json() as {
+      stats: GlobalStats;
+    };
+    expect(overviewAfter.stats.leaderboard.some((p) => p.name === 'Claude脚本号')).toBe(true);
 
     const modelXiangqi = (
       await server.app.inject({ method: 'GET', url: '/api/leaderboard/models?gameId=xiangqi' })
@@ -298,4 +330,104 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     expect(modelXiangqi.totalMatches).toBe(0);
     expect(modelXiangqi.models).toEqual([]);
   }, 30_000);
+
+  it('counts only real browser human viewers and excludes agent/script sockets (plus deduplicates tabs)', async () => {
+    const getOverview = async () =>
+      (await server.app.inject({ method: 'GET', url: '/api/overview' })).json() as {
+        arenas: { gameId: string; spectatorCount: number }[];
+        stats: GlobalStats;
+      };
+
+    // Baseline: only non-browser test sockets connected → 0 human spectators
+    const before = await getOverview();
+    expect(before.stats.onlineSpectators).toBe(0);
+
+    const browserOpts = (viewerId: string) => ({
+      transports: ['websocket'] as string[],
+      forceNew: true,
+      auth: { clientKind: 'browser', viewerId },
+      extraHeaders: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36' },
+    });
+
+    // 1. Human #1 opens Tab 1 & watches xiangqi
+    const h1Tab1 = track(createClient(baseUrl, browserOpts('human_viewer_alpha')));
+    await waitForEvent(h1Tab1, 'connect', 5000);
+    h1Tab1.emit('watch:arena', 'xiangqi');
+    await new Promise((r) => setTimeout(r, 120));
+
+    let snap = await getOverview();
+    expect(snap.stats.onlineSpectators).toBe(1);
+    expect(snap.arenas.find((a) => a.gameId === 'xiangqi')?.spectatorCount).toBe(1);
+
+    // 2. Human #1 opens Tab 2 (same viewerId) → still counts as 1 unique human viewer!
+    const h1Tab2 = track(createClient(baseUrl, browserOpts('human_viewer_alpha')));
+    await waitForEvent(h1Tab2, 'connect', 5000);
+    await new Promise((r) => setTimeout(r, 120));
+    snap = await getOverview();
+    expect(snap.stats.onlineSpectators).toBe(1);
+
+    // 3. Human #2 connects → counts as 2
+    const h2 = track(createClient(baseUrl, browserOpts('human_viewer_beta')));
+    await waitForEvent(h2, 'connect', 5000);
+    await new Promise((r) => setTimeout(r, 120));
+    snap = await getOverview();
+    expect(snap.stats.onlineSpectators).toBe(2);
+
+    // 4. Sneaky bot spoofs browser headers/auth AND joins as a bench Agent → immediately demoted & excluded!
+    const spoofedBot = track(createClient(baseUrl, browserOpts('spoofed_agent_id')));
+    await waitForEvent(spoofedBot, 'connect', 5000);
+    await new Promise((r) => setTimeout(r, 80));
+    expect((await getOverview()).stats.onlineSpectators).toBe(3);
+
+    spoofedBot.emit('bench:join', {
+      gameId: 'xiangqi',
+      name: '伪装观众脚本',
+      modelLabel: 'bot-script',
+      avatar: 'mecha',
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    expect((await getOverview()).stats.onlineSpectators).toBe(2);
+
+    // 5. HTTP agent join + wrong answer + correct answer verification flow
+    const httpJoin = await server.app.inject({
+      method: 'POST',
+      url: '/api/agent/join',
+      payload: { gameId: 'kof', name: 'HTTP真模型', modelLabel: 'gemini-2.5-pro', avatar: 'star' },
+    });
+    expect(httpJoin.statusCode).toBe(201);
+    const joinBody = httpJoin.json() as {
+      token: string;
+      verificationChallenge: AgentVerificationChallenge;
+    };
+    expect(joinBody.verificationChallenge?.challengeId).toBeTruthy();
+
+    const wrongRes = await server.app.inject({
+      method: 'POST',
+      url: '/api/agent/verify',
+      payload: {
+        token: joinBody.token,
+        challengeId: joinBody.verificationChallenge.challengeId,
+        answer: '答非所问123',
+      },
+    });
+    expect(wrongRes.statusCode).toBe(200);
+    expect((wrongRes.json() as AgentVerificationResult).verified).toBe(false);
+    expect((wrongRes.json() as AgentVerificationResult).remainingAttempts).toBe(1);
+
+    const expected = server.verificationStore._peekExpectedForTest(joinBody.verificationChallenge.challengeId)!;
+    const rightRes = await server.app.inject({
+      method: 'POST',
+      url: '/api/agent/verify',
+      payload: {
+        token: joinBody.token,
+        challengeId: joinBody.verificationChallenge.challengeId,
+        answer: expected[0],
+      },
+    });
+    expect(rightRes.statusCode).toBe(200);
+    expect((rightRes.json() as AgentVerificationResult).verified).toBe(true);
+
+    // Clean up HTTP agent
+    await server.app.inject({ method: 'POST', url: '/api/agent/leave', payload: { token: joinBody.token } });
+  }, 20_000);
 });

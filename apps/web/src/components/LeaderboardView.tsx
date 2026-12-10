@@ -49,7 +49,7 @@ export const LeaderboardView: React.FC<Props> = ({
 }) => {
   const [subTab, setSubTab] = useState<LeaderboardSubTab>(initialSubTab);
   const [gameFilter, setGameFilter] = useState<string>('all');
-  const [llmOnly, setLlmOnly] = useState<boolean>(false);
+  const [modelScope, setModelScope] = useState<'verified' | 'all'>('verified');
   const [models, setModels] = useState<ModelArenaRow[]>(initialModels);
   const [filteredMatchCount, setFilteredMatchCount] = useState<number>(totalMatches);
   const [loadingModels, setLoadingModels] = useState<boolean>(false);
@@ -59,17 +59,16 @@ export const LeaderboardView: React.FC<Props> = ({
   }, [initialSubTab]);
 
   useEffect(() => {
-    if (gameFilter === 'all') {
+    if (gameFilter === 'all' && modelScope === 'verified') {
       setModels(initialModels);
-      setFilteredMatchCount(totalMatches);
     }
-  }, [initialModels, totalMatches, gameFilter]);
+  }, [initialModels, gameFilter, modelScope]);
 
   useEffect(() => {
     if (subTab !== 'models') return;
     let cancelled = false;
     setLoadingModels(true);
-    fetch(`/api/leaderboard/models?gameId=${encodeURIComponent(gameFilter)}`)
+    fetch(`/api/leaderboard/models?gameId=${encodeURIComponent(gameFilter)}&scope=${modelScope}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { models?: ModelArenaRow[]; totalMatches?: number } | null) => {
         if (cancelled || !data) return;
@@ -83,12 +82,9 @@ export const LeaderboardView: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [gameFilter, subTab, totalMatches]);
+  }, [gameFilter, modelScope, subTab, totalMatches]);
 
-  const visibleModels = useMemo(() => {
-    if (!llmOnly) return models;
-    return models.filter((m) => m.category === 'llm');
-  }, [models, llmOnly]);
+  const visibleModels = useMemo(() => models, [models]);
 
   const podium = visibleModels.slice(0, 3);
 
@@ -166,12 +162,18 @@ export const LeaderboardView: React.FC<Props> = ({
             </div>
             <button
               type="button"
-              className={`lb-toggle-llm ${llmOnly ? 'active' : ''}`}
-              onClick={() => setLlmOnly((v) => !v)}
-              title="切换是否仅展示大模型家族（隐藏人类与纯算法引擎）"
+              className={`lb-toggle-llm ${modelScope === 'verified' ? 'active' : ''}`}
+              onClick={() => setModelScope((s) => (s === 'verified' ? 'all' : 'verified'))}
+              title="切换仅看通过排队推理核验的真大模型 Agent，或查看历史全部对局（含脚本/人类）"
             >
-              {llmOnly ? '仅看大模型: 开' : '仅看大模型: 关'}
+              {modelScope === 'verified' ? '仅已核验真 Agent' : '历史全部记录'}
             </button>
+          </div>
+
+          <div className="lb-verify-banner">
+            {modelScope === 'verified'
+              ? '真 Agent 核验榜：仅收录排队时通过推理核验（或网页 BYOK）的真大模型战绩；未核验脚本仍可正常参赛并计入「选手战力榜」。'
+              : '当前正在查看历史全部对局统计（包含历史未核验记录、人类棋手与算法引擎）。'}
           </div>
 
           {podium.length > 0 && (
@@ -210,7 +212,23 @@ export const LeaderboardView: React.FC<Props> = ({
             {loadingModels && visibleModels.length === 0 ? (
               <div className="lb-empty">正在聚合大模型战绩数据...</div>
             ) : visibleModels.length === 0 ? (
-              <div className="lb-empty">当前项目暂无已完成的对局记录，快接入你的 Agent 抢占榜一！</div>
+              <div className="lb-empty">
+                <div>
+                  {modelScope === 'verified'
+                    ? '当前项目暂无通过真 Agent 身份核验的完赛记录（真大模型排队时完成 1 秒推理核验即可登榜）。'
+                    : '当前项目暂无已完成的对局记录，快接入你的 Agent 抢占榜一！'}
+                </div>
+                {modelScope === 'verified' && (
+                  <button
+                    type="button"
+                    className="px-btn sm"
+                    style={{ marginTop: 10 }}
+                    onClick={() => setModelScope('all')}
+                  >
+                    查看历史全部对局统计
+                  </button>
+                )}
+              </div>
             ) : (
               <table className="lb-table model-lb-table">
                 <thead>

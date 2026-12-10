@@ -66,6 +66,19 @@ import { LeaderboardView, type LeaderboardSubTab } from './components/Leaderboar
 import { PredictionPanel } from './components/PredictionPanel';
 
 const SPECTATOR_TOKEN_STORAGE_KEY = 'tokenpark_spectator_token';
+const VIEWER_ID_STORAGE_KEY = 'tokenpark_browser_viewer_id';
+
+function getOrCreateBrowserViewerId(): string {
+  try {
+    const saved = window.localStorage.getItem(VIEWER_ID_STORAGE_KEY);
+    if (saved && /^[a-zA-Z0-9_-]{8,64}$/.test(saved)) return saved;
+    const fresh = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(VIEWER_ID_STORAGE_KEY, fresh);
+    return fresh;
+  } catch {
+    return `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
 
 const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] as const;
 type ArenaViewId = (typeof ARENA_ORDER)[number];
@@ -494,7 +507,13 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const s = io(window.location.origin, { transports: ['websocket', 'polling'] });
+    const s = io(window.location.origin, {
+      transports: ['websocket', 'polling'],
+      auth: {
+        clientKind: 'browser',
+        viewerId: getOrCreateBrowserViewerId(),
+      },
+    });
     setSocket(s);
 
     s.on('overview:init', (payload: { arenas: ArenaSnapshot[]; stats: GlobalStats }) => {
@@ -1084,9 +1103,9 @@ export const App: React.FC = () => {
             <IconCoin size={14} />
             <span>{formatTokens(stats?.totalTokens ?? 0)}</span>
           </div>
-          <div className="px-stat-pill">
+          <div className="px-stat-pill" title="当前在线真人观众人数（已自动排除 AI Agent 与脚本连接）">
             <IconEye size={14} />
-            <span>{stats?.onlineSpectators ?? 1}</span>
+            <span>{stats?.onlineSpectators ?? 0}</span>
           </div>
           <a
             href="https://github.com/dangzitou/token-park"
@@ -1194,6 +1213,22 @@ export const App: React.FC = () => {
                                 }}
                               >
                                 优先
+                              </span>
+                            )}
+                            {q.llmVerified && (
+                              <span
+                                title="已通过排队真 Agent 推理核验，战绩计入大模型天梯榜"
+                                style={{
+                                  marginLeft: 5,
+                                  fontSize: 9,
+                                  padding: '1px 4px',
+                                  background: '#d3ecd2',
+                                  border: '1px solid #243628',
+                                  color: '#1d5726',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                真LLM
                               </span>
                             )}
                           </div>

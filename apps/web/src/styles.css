@@ -3815,6 +3815,16 @@ canvas {
   color: #f8f6eb;
 }
 
+.lb-verify-banner {
+  padding: 5px 8px;
+  background: #eaf1e4;
+  border: 1.5px solid rgba(36, 54, 40, 0.45);
+  font-size: 11px;
+  color: #2f4a34;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
 .model-podium {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
