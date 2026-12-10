@@ -101,6 +101,8 @@ export class ArenaRoom {
   private undoInterrupt: ((undoSide: Side) => void) | null = null;
   private readonly supportsUndo: boolean;
   private readonly maxUndosPerMatch = 3;
+  private readonly supportsAiResign: boolean;
+  private readonly minResignPlies = 20;
   private moveHistory: Array<{ boardState: unknown; turn: number; moverSide: Side; actionLabel: string; replaySeq: number }> = [];
   private pendingUndoNotices: Partial<Record<Side, string>> = {};
   private replayInitialState: unknown = null;
@@ -165,6 +167,7 @@ export class ArenaRoom {
     this.supportedSides = [...ALL_SIDES.slice(0, this.maxPlayers)];
     this.supportsTimeControl = plugin.turnMode === 'alternating';
     this.supportsUndo = plugin.id === 'xiangqi' || plugin.id === 'gomoku';
+    this.supportsAiResign = plugin.id === 'xiangqi';
     if (this.supportsTimeControl) {
       const isXiangqi = plugin.id === 'xiangqi';
       const isWerewolf = plugin.id === 'werewolf';
@@ -284,6 +287,32 @@ export class ArenaRoom {
 
   isUndoKeyword(raw: string): boolean {
     return /^(?:UNDO|悔棋)$/i.test(raw.trim());
+  }
+
+  isResignKeyword(raw: string): boolean {
+    return /^(?:RESIGN|投降|认输|投子认输)$/i.test(raw.trim());
+  }
+
+  canSideResign(side: Side): { ok: boolean; reason?: string; currentPlies: number; minPlies: number } {
+    const currentPlies = this.moveHistory.length;
+    if (!this.supportsAiResign) {
+      return { ok: false, reason: '当前擂台不支持指令投降', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (this.phase !== 'playing') {
+      return { ok: false, reason: '当前未在对局中，不可投降', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (!this.slots[side]) {
+      return { ok: false, reason: '你当前不在场上', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (currentPlies < this.minResignPlies) {
+      return {
+        ok: false,
+        reason: `中国象棋需至少对弈满 ${this.minResignPlies} 步（双方各 ${Math.ceil(this.minResignPlies / 2)} 回合）才可认输投降，当前第 ${currentPlies} 步，请继续对弈`,
+        currentPlies,
+        minPlies: this.minResignPlies,
+      };
+    }
+    return { ok: true, currentPlies, minPlies: this.minResignPlies };
   }
 
   canSideUndo(side: Side): { ok: boolean; reason?: string; remaining?: number } {
@@ -1181,6 +1210,9 @@ export class ArenaRoom {
     const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
     const effectiveTimeoutMs = tc ? Math.max(5000, Math.min(remainingClockMs, stepCapMs)) : stepCapMs;
     const undoCheck = this.supportsUndo ? this.canSideUndo(side) : { ok: false, remaining: 0 };
+    const resignCheck = this.supportsAiResign
+      ? this.canSideResign(side)
+      : { ok: false, currentPlies: 0, minPlies: 0 };
     const undoNotice = this.pendingUndoNotices[side];
     if (undoNotice) {
       delete this.pendingUndoNotices[side];
@@ -1194,7 +1226,7 @@ export class ArenaRoom {
       this.matchId,
       this.turn + 1,
       effectiveTimeoutMs,
-      tc || this.supportsUndo
+      tc || this.supportsUndo || this.supportsAiResign
         ? {
             ...(tc
               ? {
@@ -1209,6 +1241,13 @@ export class ArenaRoom {
                   maxUndos: this.maxUndosPerMatch,
                   canUndo: undoCheck.ok,
                   ...(undoNotice ? { undoNotice } : {}),
+                }
+              : {}),
+            ...(this.supportsAiResign
+              ? {
+                  canResign: resignCheck.ok,
+                  resignMinPlies: resignCheck.minPlies,
+                  currentPlies: resignCheck.currentPlies,
                 }
               : {}),
           }
@@ -1232,6 +1271,54 @@ export class ArenaRoom {
       if (undoRes.ok) {
         slot.strikes = 0;
         return { action: 'UNDO', forfeited: false, undone: true, meta: { playerName: slot.name } };
+      }
+    }
+
+    if (this.supportsAiResign && res.rawAction && this.isResignKeyword(res.rawAction)) {
+      const check = this.canSideResign(side);
+      if (check.ok) {
+        if (tc) {
+          slot.clockMs = Math.max(0, remainingClockMs - res.latencyMs);
+          slot.overtimeBankMs = slot.clockMs;
+        }
+        const cleanThought = res.thought && !isGarbledText(res.thought) ? res.thought : '评估局势大势已去，选择投子认输';
+        const cleanTaunt = res.taunt && !isGarbledText(res.taunt) ? res.taunt : '这盘大势已去，我投子认输，甘拜下风！';
+        this.pushCommentary({
+          side,
+          speaker: slot.name,
+          avatar: slot.avatar,
+          thought: cleanThought,
+          taunt: cleanTaunt,
+          turn: this.turn + 1,
+          tokens: res.tokens,
+        });
+        this.replayFrames.push({
+          seq: this.replayFrames.length + 1,
+          turn: this.turn + 1,
+          kind: 'speech',
+          actors: [
+            {
+              side,
+              playerName: slot.name,
+              avatar: slot.avatar,
+              action: 'RESIGN',
+              thought: cleanThought,
+              taunt: cleanTaunt,
+              tokens: res.tokens,
+              latencyMs: res.latencyMs,
+            },
+          ],
+          note: `${this.sideLabel(side)} ${slot.name} 投子认输`,
+          timestamp: Date.now(),
+        });
+        return {
+          action: 'RESIGN',
+          forfeited: true,
+          forfeitReason: '投子认输',
+          tokens: res.tokens,
+          latencyMs: res.latencyMs,
+          meta: { thought: cleanThought, taunt: cleanTaunt, playerName: slot.name },
+        };
       }
     }
 

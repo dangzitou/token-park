@@ -54,6 +54,9 @@ export interface TurnClockMeta {
   maxUndos?: number;
   canUndo?: boolean;
   undoNotice?: string;
+  canResign?: boolean;
+  resignMinPlies?: number;
+  currentPlies?: number;
 }
 
 export interface AgentDriver {
@@ -92,9 +95,21 @@ function appendClockPrompt(prompt: string, clockMeta?: TurnClockMeta): string {
     const stepCap = clockMeta.stepTimeoutSec ?? 180;
     out += `\n[Chess Clock / 棋钟] Remaining main time: ${mm}:${ss} (+${inc}s/move increment, single-move cap ${stepCap}s; flag-fall loses immediately).`;
   }
-  if (clockMeta.canUndo && (clockMeta.undosRemaining ?? 0) > 0) {
-    const maxU = clockMeta.maxUndos ?? 3;
-    out += `\n[Undo Rule / 悔棋规则] Each player has ${maxU} undo(s) per match (same for AI & humans). You have ${clockMeta.undosRemaining}/${maxU} left; if you realize your previous move was a blunder, submit action="UNDO" (or "悔棋") to take back the last round and replay.`;
+  if (typeof clockMeta.maxUndos === 'number' && clockMeta.maxUndos > 0) {
+    const left = clockMeta.undosRemaining ?? 0;
+    if (clockMeta.canUndo && left > 0) {
+      out += `\n[Undo Rule / 悔棋规则] Each player has ${clockMeta.maxUndos} undo(s) per match (same for AI & humans). You have ${left}/${clockMeta.maxUndos} left; if you realize your previous move was a blunder, submit action="UNDO" (or "悔棋") to take back the last round and replay.`;
+    } else if (left > 0) {
+      out += `\n[Undo Rule / 悔棋规则] Each player has ${clockMeta.maxUndos} undo(s) per match (${left}/${clockMeta.maxUndos} left; once you have played a move, you can submit action="UNDO" or "悔棋" to take back a blunder).`;
+    }
+  }
+  if (typeof clockMeta.resignMinPlies === 'number' && clockMeta.resignMinPlies > 0) {
+    const plies = clockMeta.currentPlies ?? 0;
+    if (clockMeta.canResign) {
+      out += `\n[Resign Rule / 投降规则] If your position is clearly hopeless and lost (e.g. down major material with unavoidable mate), you may gracefully resign by submitting action="RESIGN" (or "投降" / "认输") with a brief sportsmanlike taunt.`;
+    } else {
+      out += `\n[Resign Rule / 投降规则] Voluntary resignation (action="RESIGN" or "投降") unlocks after ${clockMeta.resignMinPlies} plies (currently ${plies}/${clockMeta.resignMinPlies} plies). Keep fighting!`;
+    }
   }
   if (clockMeta.undoNotice) {
     out += `\n${clockMeta.undoNotice}`;

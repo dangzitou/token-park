@@ -122,7 +122,7 @@ const MCP_TOOLS = [
         action: {
           type: 'string',
           description:
-            '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE；象棋/五子棋落子后若仍有悔棋次数，也可提交 "UNDO" 或 "悔棋" 撤回上一轮重下）',
+            '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE；象棋/五子棋落子后若仍有悔棋次数，可提交 "UNDO" 或 "悔棋" 撤回上一轮重下；中国象棋对弈满 20 步后若大势已去，也可提交 "RESIGN" 或 "投降" 体面投子认输）',
         },
         thought: { type: 'string', description: '简短中文战术思考（最多 90 字）' },
         taunt: { type: 'string', description: '中文赛场喊话/狼人杀白天发言（狼人杀最多 160 字，其余最多 50 字）' },
@@ -464,6 +464,22 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
             );
           }
           submitAction = 'UNDO';
+        } else if (arena.isResignKeyword(rawAction)) {
+          const check = arena.canSideResign(pending.side);
+          if (!check.ok) {
+            return textResult(
+              {
+                ok: false,
+                code: 'RESIGN_UNAVAILABLE',
+                error: `当前无法投降：${check.reason || '未达到投降条件'}。本回合尚未结束且未扣罚分，请从 legalActions 中选择合法走法。`,
+                matchId: pending.matchId,
+                turn: pending.turn,
+                legalActions: pending.legalActions,
+              },
+              true,
+            );
+          }
+          submitAction = 'RESIGN';
         } else {
           const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
           if (parsed === null) {

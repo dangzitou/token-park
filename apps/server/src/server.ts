@@ -1623,6 +1623,19 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             });
           }
           submitAction = 'UNDO';
+        } else if (arena.isResignKeyword(rawAction)) {
+          const check = arena.canSideResign(pending.side);
+          if (!check.ok) {
+            return reply.code(400).send({
+              ok: false,
+              code: 'RESIGN_UNAVAILABLE',
+              error: check.reason || '当前不可投降',
+              matchId: pending.matchId,
+              turn: pending.turn,
+              legalActions: pending.legalActions,
+            });
+          }
+          submitAction = 'RESIGN';
         } else {
           const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
           if (parsed === null) {
