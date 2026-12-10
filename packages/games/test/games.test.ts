@@ -295,6 +295,95 @@ describe('Xiangqi Plugin', () => {
     expect(quietRes.winner).toBe('draw');
     expect(quietRes.winReason).toContain('自然限着');
   });
+
+  it('enforces multi-piece consecutive-check limits (1pc=6, 2pc=12, 3pc+=18) and resets on any capture (Issue #8)', () => {
+    // 1. Single-piece non-repeating 7-check Knight dance: 6 allowed, 7th loses even with ZERO position repetitions!
+    let s1 = makeCustomXiangqi([
+      [1, 4, 'k'], // e8
+      [9, 5, 'K'], // f0
+      [8, 5, 'A'], // f1 (blocks flying general)
+      [5, 4, 'N'], // e4 (single Red Knight)
+      [3, 8, 'p'], // i6
+    ]);
+    const singlePieceSeq: ['red' | 'blue', string][] = [
+      ['red', 'e4d6'], // check #1 (d6 -> e8)
+      ['blue', 'e8e9'],
+      ['red', 'd6c8'], // check #2 (c8 -> e9)
+      ['blue', 'e9f9'],
+      ['red', 'c8e7'], // check #3 (e7 -> f9)
+      ['blue', 'f9f8'],
+      ['red', 'e7d9'], // check #4 (d9 -> f8)
+      ['blue', 'f8e8'],
+      ['red', 'd9c7'], // check #5 (c7 -> e8)
+      ['blue', 'e8d8'],
+      ['red', 'c7e6'], // check #6 (e6 -> d8, still allowed!)
+      ['blue', 'd8d9'],
+    ];
+    for (const [side, mv] of singlePieceSeq) {
+      const r = xiangqiPlugin.step(s1, { [side]: mv });
+      expect(r.winner).toBeNull();
+      s1 = r.nextState;
+    }
+    expect(s1.attackStreaks?.red?.checkCount).toBe(6);
+    expect(s1.attackStreaks?.red?.checkPieceSquares).toHaveLength(1);
+    // Prompt before 7th check must flag e6c7 as a losing move!
+    const warnPrompt = xiangqiPlugin.serializeForLLM(s1, 'red', xiangqiPlugin.getLegalActions(s1, 'red'));
+    expect(warnPrompt).toContain('e6c7');
+    expect(warnPrompt).toContain('6');
+
+    // 7th consecutive 1-piece check (e6c7 -> d9) loses immediately with zero 3-fold repetition!
+    const lose7 = xiangqiPlugin.step(s1, { red: 'e6c7' });
+    expect(lose7.winner).toBe('blue');
+    expect(lose7.winReason).toContain('一子长将超过 6 回合');
+
+    // 2. Any capture by either side resets both sides' consecutive-check streak completely!
+    let sCap = makeCustomXiangqi([
+      [0, 4, 'k'], // e9
+      [9, 5, 'K'], // f0
+      [8, 5, 'A'], // f1
+      [5, 2, 'R'], // c4
+      [3, 8, 'p'], // i6
+      [5, 4, 'p'], // e4 (capturable pawn)
+    ]);
+    sCap = xiangqiPlugin.step(sCap, { red: 'c4e4' }).nextState; // captures pawn while checking!
+    expect(sCap.consecutiveChecks?.red).toBe(0);
+    expect(sCap.attackStreaks?.red?.checkCount).toBe(0);
+
+    // 3. Two-piece consecutive checks allow MORE than 6 checks (up to 12) without forfeiting!
+    let s2 = makeCustomXiangqi([
+      [0, 4, 'k'], // e9
+      [9, 5, 'K'], // f0
+      [8, 5, 'A'], // f1
+      [5, 2, 'R'], // c4 (Rook #1)
+      [2, 0, 'R'], // a7 (Rook #2)
+      [3, 8, 'p'], // i6
+    ]);
+    const twoPiece8Checks: ['red' | 'blue', string][] = [
+      ['red', 'c4e4'], // #1 (1pc)
+      ['blue', 'e9d9'],
+      ['red', 'a7a9'], // #2 (2pc!)
+      ['blue', 'd9d8'],
+      ['red', 'e4d4'], // #3
+      ['blue', 'd8e8'],
+      ['red', 'a9a8'], // #4
+      ['blue', 'e8e9'],
+      ['red', 'd4e4'], // #5
+      ['blue', 'e9f9'],
+      ['red', 'a8a9'], // #6
+      ['blue', 'f9f8'],
+      ['red', 'e4f4'], // #7 (> 6, MUST be allowed for 2 pieces!)
+      ['blue', 'f8e8'],
+      ['red', 'a9a8'], // #8 (> 6, MUST be allowed for 2 pieces!)
+      ['blue', 'e8e7'],
+    ];
+    for (const [side, mv] of twoPiece8Checks) {
+      const r = xiangqiPlugin.step(s2, { [side]: mv });
+      expect(r.winner).toBeNull();
+      s2 = r.nextState;
+    }
+    expect(s2.attackStreaks?.red?.checkCount).toBe(8);
+    expect(s2.attackStreaks?.red?.checkPieceSquares).toHaveLength(2);
+  });
 });
 
 describe('KOF Plugin (3-Beat Combos)', () => {

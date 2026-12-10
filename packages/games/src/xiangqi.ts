@@ -17,6 +17,18 @@ export interface XiangqiCycleEntry {
   check: boolean;
 }
 
+export interface XiangqiAttackStreak {
+  /** 连续将军回合数（无吃子中断；任一方吃子立即清零重计） */
+  checkCount: number;
+  /** 本轮连续将军参与棋子的当前格位列表（用于精确区分 1子/2子/3子及以上） */
+  checkPieceSquares: number[];
+  /** 连续「将或捉」回合数（用于一将一捉交替上限判定） */
+  checkChaseCount: number;
+  checkChaseHadCheck: boolean;
+  checkChaseHadChase: boolean;
+  checkChasePieceSquares: number[];
+}
+
 export interface XiangqiState {
   board: string[][]; // '' empty; UPPER = red (bottom, rows 5..9); lower = blue (top, rows 0..4)
   activeSide: Side;
@@ -28,6 +40,7 @@ export interface XiangqiState {
   cycleBaseKey: string;
   cycleEntries: XiangqiCycleEntry[];
   consecutiveChecks: Partial<Record<Side, number>>;
+  attackStreaks?: Partial<Record<Side, XiangqiAttackStreak>>;
   recentMoves: string[];
   ruleWarning: string | null;
 }
@@ -1051,6 +1064,238 @@ function evaluateRepetitionLazy(
   return { occurrences: count, winner: null, reason: null, redNature, blueNature, warning };
 }
 
+function emptyAttackStreak(): XiangqiAttackStreak {
+  return {
+    checkCount: 0,
+    checkPieceSquares: [],
+    checkChaseCount: 0,
+    checkChaseHadCheck: false,
+    checkChaseHadChase: false,
+    checkChasePieceSquares: [],
+  };
+}
+
+function getConsecutiveCheckLimit(pieceCount: number): number {
+  if (pieceCount >= 3) return 18;
+  if (pieceCount === 2) return 12;
+  return 6;
+}
+
+function getCheckChaseAlternatingLimit(pieceCount: number): number {
+  return pieceCount >= 2 ? 18 : 12;
+}
+
+/**
+ * 找出正在直接将军（攻击 victimSide 将/帅）的敌方棋子所在格位列表，用于精确识别闪将/双子/多子连将。
+ */
+function findCheckingAttackerSquares(b: Int8Array, victimSide: 1 | -1): number[] {
+  const kingCode = victimSide * P_KING;
+  let kr = -1;
+  let kc = -1;
+  const rStart = victimSide === 1 ? 7 : 0;
+  for (let r = rStart; r <= rStart + 2; r++) {
+    for (let c = 3; c <= 5; c++) {
+      if (b[r * 9 + c] === kingCode) {
+        kr = r;
+        kc = c;
+        break;
+      }
+    }
+    if (kr !== -1) break;
+  }
+  if (kr === -1) return [];
+
+  const attackers: number[] = [];
+  const enemy = (-victimSide) as 1 | -1;
+  const enemyRook = enemy * P_ROOK;
+  const enemyCannon = enemy * P_CANNON;
+  const enemyKnight = enemy * P_KNIGHT;
+  const enemyPawn = enemy * P_PAWN;
+
+  // Orthogonal rays: Rook & Cannon
+  for (let d = 0; d < 4; d++) {
+    const dr = ORTHO_DR[d];
+    const dc = ORTHO_DC[d];
+    let r = kr + dr;
+    let c = kc + dc;
+    let jumped = false;
+    while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+      const sq = r * 9 + c;
+      const p = b[sq];
+      if (p !== P_EMPTY) {
+        if (!jumped) {
+          if (p === enemyRook) attackers.push(sq);
+          jumped = true;
+        } else {
+          if (p === enemyCannon) attackers.push(sq);
+          break;
+        }
+      }
+      r += dr;
+      c += dc;
+    }
+  }
+
+  // Knights attacking king
+  for (let d = 0; d < 4; d++) {
+    const dr = DIAG_DR[d];
+    const dc = DIAG_DC[d];
+    const lr = kr + dr;
+    const lc = kc + dc;
+    if (lr < 0 || lr >= 10 || lc < 0 || lc >= 9) continue;
+    if (b[lr * 9 + lc] !== P_EMPTY) continue;
+    const nr1 = kr + dr * 2;
+    const nc1 = kc + dc;
+    if (nr1 >= 0 && nr1 < 10 && nc1 >= 0 && nc1 < 9 && b[nr1 * 9 + nc1] === enemyKnight) {
+      attackers.push(nr1 * 9 + nc1);
+    }
+    const nr2 = kr + dr;
+    const nc2 = kc + dc * 2;
+    if (nr2 >= 0 && nr2 < 10 && nc2 >= 0 && nc2 < 9 && b[nr2 * 9 + nc2] === enemyKnight) {
+      attackers.push(nr2 * 9 + nc2);
+    }
+  }
+
+  // Pawns attacking king
+  const pawnFromR = kr - victimSide;
+  if (pawnFromR >= 0 && pawnFromR < 10 && b[pawnFromR * 9 + kc] === enemyPawn) {
+    attackers.push(pawnFromR * 9 + kc);
+  }
+  if (kc > 0 && b[kr * 9 + (kc - 1)] === enemyPawn) attackers.push(kr * 9 + (kc - 1));
+  if (kc < 8 && b[kr * 9 + (kc + 1)] === enemyPawn) attackers.push(kr * 9 + (kc + 1));
+
+  return attackers;
+}
+
+function updateTrackedPieceSquares(prev: number[], fromSq: number, toSq: number, extraSquares: number[] = []): number[] {
+  const next = [...prev];
+  const idx = next.indexOf(fromSq);
+  if (idx >= 0) {
+    next[idx] = toSq;
+  } else if (!next.includes(toSq)) {
+    next.push(toSq);
+  }
+  for (const sq of extraSquares) {
+    if (!next.includes(sq)) next.push(sq);
+  }
+  return next;
+}
+
+function detectChaseOnBoardFast(b: Int8Array, sideNum: 1 | -1, fromSq: number, toSq: number): boolean {
+  const ids = new Int8Array(BOARD_SIZE);
+  let nextPid = 1;
+  for (let i = 0; i < BOARD_SIZE; i++) {
+    if (b[i] !== P_EMPTY) ids[i] = nextPid++;
+  }
+  return detectChasedPieceIdsFast(b, ids, sideNum, fromSq, toSq).length > 0;
+}
+
+function evaluateStreakAfterMove(
+  prevStreak: XiangqiAttackStreak | undefined,
+  bAfter: Int8Array,
+  sideNum: 1 | -1,
+  fromSq: number,
+  toSq: number,
+  oppCheck: boolean,
+  captured: boolean,
+): {
+  nextStreak: XiangqiAttackStreak;
+  violationReason: string | null;
+  warning: string | null;
+} {
+  if (captured) {
+    return { nextStreak: emptyAttackStreak(), violationReason: null, warning: null };
+  }
+
+  const oppNum = (-sideNum) as 1 | -1;
+  const sideLabel = sideNum === 1 ? '红方' : '蓝方';
+  const prev = prevStreak ?? emptyAttackStreak();
+
+  // 1. Update pure consecutive-check streak
+  let checkCount = 0;
+  let checkPieceSquares: number[] = [];
+  if (oppCheck) {
+    const checkingAttackers = findCheckingAttackerSquares(bAfter, oppNum);
+    checkCount = prev.checkCount + 1;
+    checkPieceSquares = updateTrackedPieceSquares(prev.checkPieceSquares, fromSq, toSq, checkingAttackers);
+  }
+
+  // 2. Update consecutive check-or-chase alternating streak (zero overhead unless already in a streak or giving check)
+  let checkChaseCount = 0;
+  let checkChaseHadCheck = false;
+  let checkChaseHadChase = false;
+  let checkChasePieceSquares: number[] = [];
+
+  if (oppCheck) {
+    const checkingAttackers = findCheckingAttackerSquares(bAfter, oppNum);
+    checkChaseCount = prev.checkChaseCount + 1;
+    checkChaseHadCheck = true;
+    checkChaseHadChase = prev.checkChaseHadChase;
+    checkChasePieceSquares = updateTrackedPieceSquares(prev.checkChasePieceSquares, fromSq, toSq, checkingAttackers);
+  } else if (prev.checkChaseCount > 0) {
+    const isChase = detectChaseOnBoardFast(bAfter, sideNum, fromSq, toSq);
+    if (isChase) {
+      checkChaseCount = prev.checkChaseCount + 1;
+      checkChaseHadCheck = prev.checkChaseHadCheck;
+      checkChaseHadChase = true;
+      checkChasePieceSquares = updateTrackedPieceSquares(prev.checkChasePieceSquares, fromSq, toSq);
+    }
+  }
+
+  const nextStreak: XiangqiAttackStreak = {
+    checkCount,
+    checkPieceSquares,
+    checkChaseCount,
+    checkChaseHadCheck,
+    checkChaseHadChase,
+    checkChasePieceSquares,
+  };
+
+  // Check consecutive-check limit (1 piece -> 6, 2 pieces -> 12, 3+ pieces -> 18)
+  if (checkCount > 0) {
+    const nPieces = Math.max(1, checkPieceSquares.length);
+    const limit = getConsecutiveCheckLimit(nPieces);
+    const tierLabel = nPieces >= 3 ? `${nPieces}子` : nPieces === 2 ? '两子' : '一子';
+    if (checkCount > limit) {
+      return {
+        nextStreak,
+        violationReason: `${sideLabel}${tierLabel}长将超过 ${limit} 回合违例判负（一子限6 / 两子限12 / 三子及以上限18，吃子重计）`,
+        warning: null,
+      };
+    }
+    if (checkCount >= Math.max(3, limit - 2)) {
+      return {
+        nextStreak,
+        violationReason: null,
+        warning: `裁判警告：${sideLabel}已用${tierLabel}连续将军 ${checkCount}/${limit} 回合（超出 ${limit} 回合或形成三次重复将直接判负，吃子后重新计算）！`,
+      };
+    }
+  }
+
+  // Check alternating check-or-chase limit (1 piece -> 12, 2+ pieces -> 18)
+  if (checkChaseHadCheck && checkChaseHadChase && checkChaseCount > 0) {
+    const nPieces = Math.max(1, checkChasePieceSquares.length);
+    const limit = getCheckChaseAlternatingLimit(nPieces);
+    const tierLabel = nPieces >= 2 ? `${nPieces}子` : '一子';
+    if (checkChaseCount > limit) {
+      return {
+        nextStreak,
+        violationReason: `${sideLabel}${tierLabel}连续将捉交替超过 ${limit} 回合违例判负（一子限12 / 多子限18，吃子重计）`,
+        warning: null,
+      };
+    }
+    if (checkChaseCount >= limit - 2) {
+      return {
+        nextStreak,
+        violationReason: null,
+        warning: `裁判警告：${sideLabel}已用${tierLabel}连续将捉交替 ${checkChaseCount}/${limit} 回合（超出 ${limit} 回合将直接判负，吃子后重新计算）！`,
+      };
+    }
+  }
+
+  return { nextStreak, violationReason: null, warning: null };
+}
+
 interface MoveRuleRisk {
   losingMoves: { code: string; reason: string }[];
   drawMoves: { code: string; reason: string }[];
@@ -1065,7 +1310,19 @@ function analyzeUpcomingMoveRisks(state: XiangqiState, side: Side, legalActions:
   const repeat2WarnMoves: { code: string; detail: string }[] = [];
 
   const entries = state.cycleEntries ?? [];
-  if (entries.length === 0) {
+  const myStreak = state.attackStreaks?.[side];
+  const nearCheckCap = Boolean(
+    myStreak &&
+      myStreak.checkCount > 0 &&
+      myStreak.checkCount >= getConsecutiveCheckLimit(Math.max(1, myStreak.checkPieceSquares.length)),
+  );
+  const nearChaseCap = Boolean(
+    myStreak &&
+      myStreak.checkChaseHadCheck &&
+      myStreak.checkChaseHadChase &&
+      myStreak.checkChaseCount >= getCheckChaseAlternatingLimit(Math.max(1, myStreak.checkChasePieceSquares.length)),
+  );
+  if (entries.length === 0 && !nearCheckCap && !nearChaseCap) {
     return { losingMoves, drawMoves, repeat2WarnMoves };
   }
 
@@ -1122,14 +1379,30 @@ function analyzeUpcomingMoveRisks(state: XiangqiState, side: Side, legalActions:
     const tIdx = toSq * Z_STRIDE + (movedPiece + Z_PIECE_OFFSET);
     const nextHi = curHi ^ Z_HI[fIdx] ^ Z_HI[tIdx] ^ Z_SIDE_HI;
     const nextLo = curLo ^ Z_LO[fIdx] ^ Z_LO[tIdx] ^ Z_SIDE_LO;
-    if (!seenHashes.has(packHash(nextHi, nextLo))) continue;
+    const hitsRepetition = seenHashes.has(packHash(nextHi, nextLo));
+    if (!hitsRepetition && !nearCheckCap && !nearChaseCap) continue;
 
-    // In-place make move (only reached for the 0..3 moves that actually hit a seen position!)
+    // In-place make move
     b[toSq] = movedPiece;
     b[fromSq] = P_EMPTY;
 
-    const nextKey = int8ToPositionKey(b, oppNum);
-    if (seenKeys.has(nextKey)) {
+    let alreadyFlaggedLosing = false;
+    if (nearCheckCap || nearChaseCap) {
+      const oppCheck = isInCheckFast(b, oppNum);
+      if (oppCheck || nearChaseCap) {
+        const oppHasMove = hasAnyLegalMoveFast(b, oppNum);
+        if (oppHasMove) {
+          const streakRes = evaluateStreakAfterMove(myStreak, b, sideNum, fromSq, toSq, oppCheck, false);
+          if (streakRes.violationReason) {
+            losingMoves.push({ code, reason: streakRes.violationReason });
+            alreadyFlaggedLosing = true;
+          }
+        }
+      }
+    }
+
+    const nextKey = hitsRepetition ? int8ToPositionKey(b, oppNum) : '';
+    if (!alreadyFlaggedLosing && hitsRepetition && seenKeys.has(nextKey)) {
       evaluatedCandidates++;
       if (evaluatedCandidates <= MAX_RISK_EVALS) {
         const oppCheck = isInCheckFast(b, oppNum);
@@ -1258,6 +1531,7 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
       cycleBaseKey: `${flat}|r`,
       cycleEntries: [],
       consecutiveChecks: { red: 0, blue: 0 },
+      attackStreaks: { red: emptyAttackStreak(), blue: emptyAttackStreak() },
       recentMoves: [],
       ruleWarning: null,
     };
@@ -1327,10 +1601,21 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
         `【和棋提醒】走 ${list} 将触发三次重复「不变作和」（若你占优请变着争胜，若处于劣势可用来求和）。`,
       );
     }
-    const myConsecChecks = state.consecutiveChecks?.[side] ?? 0;
+    const myStreak = state.attackStreaks?.[side];
+    const myConsecChecks = myStreak?.checkCount ?? state.consecutiveChecks?.[side] ?? 0;
     if (myConsecChecks >= 2) {
+      const nPieces = Math.max(1, myStreak?.checkPieceSquares?.length ?? 1);
+      const limit = getConsecutiveCheckLimit(nPieces);
+      const tierLabel = nPieces >= 3 ? `${nPieces}子` : nPieces === 2 ? '两子' : '一子';
       ruleAlerts.push(
-        `【连将提醒】你已连续将军 ${myConsecChecks} 次，请注意中国象棋禁止长将（重复循环形成长将将直接判负），非连杀请及时变着！`,
+        `【连将提醒】你已用${tierLabel}连续将军 ${myConsecChecks}/${limit} 回合（中国象棋规则：一子长将限6回合、两子限12回合、三子及以上限18回合，吃子后重新计算；超限或三次重复将直接判负），非连杀请及时变着！`,
+      );
+    }
+    if (myStreak && myStreak.checkChaseHadCheck && myStreak.checkChaseHadChase && myStreak.checkChaseCount >= 6) {
+      const nPieces = Math.max(1, myStreak.checkChasePieceSquares.length);
+      const limit = getCheckChaseAlternatingLimit(nPieces);
+      ruleAlerts.push(
+        `【将捉交替提醒】你已用 ${nPieces} 子连续将捉交替 ${myStreak.checkChaseCount}/${limit} 回合（一子限12 / 多子限18，吃子重置），超限将判负！`,
       );
     }
     const noCap = state.noCapturePlies ?? 0;
@@ -1346,7 +1631,7 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
         : '';
 
     return [
-      `Game: Chinese Chess (Xiangqi — Official Chinese Rules: 禁止长将/长杀/长捉/一将一捉，三次重复闲着不变作和，60回合无吃子自然限着判和).`,
+      `Game: Chinese Chess (Xiangqi — Official Chinese Rules: 禁止长将/长杀/长捉/一将一捉；连将上限一子6/两子12/三子及以上18回合，将捉交替一子12/多子18回合，任一方吃子重新计算；三次重复闲着不变作和，60回合无吃子自然限着判和).`,
       `UPPER=RED (bottom), lower=BLUE (top). You are: ${side.toUpperCase()} (${sideCn(side)}). Move #${state.moveCount + 1}. In check: ${state.inCheck ?? 'none'}. No-capture plies: ${noCap}/${NATURAL_LIMIT_PLIES}.`,
       recentText,
       ...ruleAlerts,
@@ -1418,10 +1703,21 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     const moveCount = state.moveCount + 1;
 
     const prevConsec = state.consecutiveChecks ?? { red: 0, blue: 0 };
-    const consecutiveChecks: Partial<Record<Side, number>> = {
-      ...prevConsec,
-      [side]: oppCheck ? (prevConsec[side] ?? 0) + 1 : 0,
-    };
+    const prevStreaks = state.attackStreaks ?? {};
+    const didCapture = captured !== '';
+    const streakEval = evaluateStreakAfterMove(prevStreaks[side], b, sideNum, fromSq, toSq, oppCheck, didCapture);
+    const attackStreaks: Partial<Record<Side, XiangqiAttackStreak>> = didCapture
+      ? { red: emptyAttackStreak(), blue: emptyAttackStreak() }
+      : {
+          ...prevStreaks,
+          [side]: streakEval.nextStreak,
+        };
+    const consecutiveChecks: Partial<Record<Side, number>> = didCapture
+      ? { red: 0, blue: 0 }
+      : {
+          ...prevConsec,
+          [side]: streakEval.nextStreak.checkCount,
+        };
 
     let noCapturePlies = state.noCapturePlies ?? 0;
     let cycleBaseBoard = preFlat;
@@ -1465,9 +1761,15 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
       if (rep.winner) {
         winner = rep.winner;
         winReason = rep.reason ?? '三次重复裁决';
+      } else if (streakEval.violationReason) {
+        // 1.5 多子连将/将捉交替回合上限裁决（一子6 / 两子12 / 三子及以上18；将捉交替一子12 / 多子18；任一方吃子重置）
+        winner = nextSide;
+        winReason = streakEval.violationReason;
       } else {
         if (rep.warning) {
           ruleWarning = rep.warning;
+        } else if (streakEval.warning) {
+          ruleWarning = streakEval.warning;
         }
         // 2. 双方均无进攻子力直接判和
         if (hasInsufficientMatingMaterialFast(b)) {
@@ -1484,7 +1786,9 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
         } else if (!ruleWarning && noCapturePlies >= 100 && noCapturePlies % 10 === 0) {
           ruleWarning = `裁判提醒：已连续 ${Math.floor(noCapturePlies / 2)} 回合未吃子（自然限着 60 回合判和，剩余 ${NATURAL_LIMIT_PLIES - noCapturePlies} 步）。`;
         } else if (!ruleWarning && (consecutiveChecks[side] ?? 0) >= 3) {
-          ruleWarning = `裁判提醒：${sideCn(side)}已连续将军 ${consecutiveChecks[side] ?? 0} 次，中国象棋禁止长将，若形成三次重复将直接判负！`;
+          const nPieces = Math.max(1, streakEval.nextStreak.checkPieceSquares.length);
+          const limit = getConsecutiveCheckLimit(nPieces);
+          ruleWarning = `裁判提醒：${sideCn(side)}已用 ${nPieces} 子连续将军 ${consecutiveChecks[side] ?? 0}/${limit} 回合，超限或形成三次重复将直接判负（吃子后重新计算）！`;
         }
       }
     }
@@ -1503,6 +1807,7 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
       cycleBaseKey,
       cycleEntries,
       consecutiveChecks,
+      attackStreaks,
       recentMoves,
       ruleWarning: winner ? null : ruleWarning,
     };
