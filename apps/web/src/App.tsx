@@ -111,7 +111,12 @@ interface HumanStageControl {
   onMove: (action: string) => void;
 }
 
-function renderStageCanvas(arena: ArenaSnapshot, compact = false, humanControl?: HumanStageControl) {
+function renderStageCanvas(
+  arena: ArenaSnapshot,
+  compact = false,
+  humanControl?: HumanStageControl,
+  werewolfBlindView = false,
+) {
   if (arena.gameId === 'gomoku') {
     return (
       <GomokuCanvas
@@ -160,6 +165,7 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false, humanControl?:
         slots={arena.slots}
         events={arena.lastEvents}
         mini={compact}
+        blindView={!compact && werewolfBlindView}
       />
     );
   }
@@ -199,6 +205,7 @@ export const App: React.FC = () => {
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
   const [soundOn, setSoundOn] = useState(true);
+  const [werewolfBlindView, setWerewolfBlindView] = useState(false);
   const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
   const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
   const dmSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -485,13 +492,27 @@ export const App: React.FC = () => {
 
   const activeArena = isArenaViewId(view) ? arenas[view] : arenaList[0];
 
+  const isWerewolfBlindActive = Boolean(
+    activeArena?.gameId === 'werewolf' && werewolfBlindView && activeArena.phase !== 'settling',
+  );
+
+  const isWerewolfNightNow = Boolean(
+    activeArena?.gameId === 'werewolf' &&
+      activeArena.boardState &&
+      typeof activeArena.boardState === 'object' &&
+      String((activeArena.boardState as { phase?: string }).phase ?? '').startsWith('night'),
+  );
+
   const latestSpeech = useMemo(() => {
     const source = activeArena?.commentary ?? [];
     for (let i = source.length - 1; i >= 0; i--) {
-      if (source[i].taunt) return source[i];
+      if (isWerewolfBlindActive && source[i].secret) continue;
+      if (source[i].taunt) {
+        return isWerewolfBlindActive ? { ...source[i], thought: undefined } : source[i];
+      }
     }
     return null;
-  }, [activeArena]);
+  }, [activeArena, isWerewolfBlindActive]);
 
   const latestSideSpeeches = useMemo(() => {
     const source = activeArena?.commentary ?? [];
@@ -557,8 +578,14 @@ export const App: React.FC = () => {
 
   const fighterChatEntries = useMemo(() => {
     const source = activeArena?.commentary ?? [];
-    return source.filter((c) => c.side !== 'system' && Boolean(c.taunt || c.thought));
-  }, [activeArena]);
+    return source
+      .filter((c) => {
+        if (c.side === 'system') return false;
+        if (isWerewolfBlindActive && c.secret) return false;
+        return Boolean(c.taunt || (!isWerewolfBlindActive && c.thought));
+      })
+      .map((c) => (isWerewolfBlindActive ? { ...c, thought: undefined } : c));
+  }, [activeArena, isWerewolfBlindActive]);
 
   const fighterChatRef = useRef<HTMLDivElement | null>(null);
   const lastFighterChatId = fighterChatEntries[fighterChatEntries.length - 1]?.id ?? '';
@@ -1154,11 +1181,15 @@ export const App: React.FC = () => {
           {isArenaView && activeArena && (
             <>
               {activeArena.maxPlayers > 3 ? (
+                <>
                 <div className="werewolf-roster-bar">
                   <div className="werewolf-seats-grid">
                     {ALL_SIDES.slice(0, activeArena.maxPlayers).map((s, idx) => {
                       const sl = getArenaSlots(activeArena)[s];
-                      const isTurn = activeArena.phase === 'playing' && activeArena.activeSide === s;
+                      const isTurn =
+                        activeArena.phase === 'playing' &&
+                        activeArena.activeSide === s &&
+                        !(isWerewolfBlindActive && isWerewolfNightNow);
                       return (
                         <div
                           key={s}
@@ -1200,6 +1231,32 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                 </div>
+                {activeArena.gameId === 'werewolf' && (
+                  <div className="ww-pov-bar">
+                    <span className="ww-pov-hint">
+                      {werewolfBlindView
+                        ? '闭眼推理中：已隐藏底牌、狼队密聊、验人结果与内心思考（终局自动亮牌）'
+                        : '上帝视角：实时公开全部身份底牌、狼队密聊与选手内心推理'}
+                    </span>
+                    <div className="ww-pov-toggle">
+                      <button
+                        type="button"
+                        className={`ww-pov-btn ${!werewolfBlindView ? 'active' : ''}`}
+                        onClick={() => setWerewolfBlindView(false)}
+                      >
+                        上帝视角
+                      </button>
+                      <button
+                        type="button"
+                        className={`ww-pov-btn ${werewolfBlindView ? 'active blind' : ''}`}
+                        onClick={() => setWerewolfBlindView(true)}
+                      >
+                        闭眼推理
+                      </button>
+                    </div>
+                  </div>
+                )}
+                </>
               ) : (
               <div className="versus-bar">
                 {activeArena.red ? (
@@ -1683,6 +1740,7 @@ export const App: React.FC = () => {
                         onMove: handleHumanMove,
                       }
                     : undefined,
+                  werewolfBlindView,
                 )}
                 <DanmakuOverlay
                   liveStream={liveDanmaku}

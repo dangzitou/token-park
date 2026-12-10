@@ -442,6 +442,59 @@ canvas {
   font-weight: 700;
 }
 
+/* Werewolf God-View / Blind Deduction POV Bar */
+.ww-pov-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--cream);
+  border: 2px solid var(--ink);
+  font-size: 11px;
+  color: var(--ink-soft);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ww-pov-hint {
+  min-width: 0;
+  flex: 1;
+  font-weight: 700;
+}
+
+.ww-pov-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.ww-pov-btn {
+  padding: 2px 8px;
+  border: 1.5px solid var(--ink);
+  background: var(--cream-deep);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ww-pov-btn:hover {
+  background: #fff9e2;
+}
+
+.ww-pov-btn.active {
+  background: #243628;
+  color: #f5ce54;
+}
+
+.ww-pov-btn.active.blind {
+  background: #254a42;
+  color: #a8e6cf;
+}
+
 /* Stage Canvas Frame */
 /* Human Player Interactive Control Strip & Defend Card */
 .human-control-bar {

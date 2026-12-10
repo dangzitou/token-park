@@ -869,6 +869,7 @@ export class ArenaRoom {
       id: `c_${crypto.randomUUID().slice(0, 8)}`,
       gameId: this.plugin.id,
       timestamp: Date.now(),
+      ...(opts?.secret ? { secret: true } : {}),
     };
     this.commentary.push(created);
     if (opts?.secret) {

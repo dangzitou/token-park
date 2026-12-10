@@ -136,12 +136,24 @@ function computeTimeline(replay: MatchReplay): ComputedTimeline {
   return { states, events };
 }
 
+function isWerewolfSecretAction(action: string): boolean {
+  const up = action.trim().toUpperCase();
+  return (
+    up.startsWith('KILL:') ||
+    up.startsWith('CHECK:') ||
+    up.startsWith('POISON:') ||
+    up === 'SAVE' ||
+    up === 'PASS'
+  );
+}
+
 export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
   const [replay, setReplay] = useState<MatchReplay | null | undefined>(() => getCachedReplay(match.id));
   const [loading, setLoading] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
+  const [blindView, setBlindView] = useState(false);
   const [logMode, setLogMode] = useState<'dialogue' | 'moves'>(() =>
     match.gameId === 'werewolf' ? 'dialogue' : 'moves',
   );
@@ -150,6 +162,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
   useEffect(() => {
     setPlaying(false);
     setStepIdx(0);
+    setBlindView(false);
     setLogMode(match.gameId === 'werewolf' ? 'dialogue' : 'moves');
 
     const cached = getCachedReplay(match.id);
@@ -248,6 +261,8 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
     return map;
   }, [match]);
 
+  const isWerewolfBlindNow = Boolean(replay?.gameId === 'werewolf' && blindView && stepIdx < totalSteps);
+
   const dialogueEntries = useMemo(() => {
     if (!replay) return [];
     const list: Array<{
@@ -263,7 +278,10 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
     for (let i = 0; i < replay.frames.length; i += 1) {
       const frame = replay.frames[i];
       for (const actor of frame.actors) {
-        if (actor.taunt || actor.thought) {
+        if (isWerewolfBlindNow && isWerewolfSecretAction(actor.action)) {
+          continue;
+        }
+        if (actor.taunt || (!isWerewolfBlindNow && actor.thought)) {
           list.push({
             step: i + 1,
             turn: frame.turn,
@@ -272,13 +290,13 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
             avatar: actor.avatar,
             action: actor.action,
             taunt: actor.taunt || `执行 ${actor.action}`,
-            thought: actor.thought,
+            thought: isWerewolfBlindNow ? undefined : actor.thought,
           });
         }
       }
     }
     return list;
-  }, [replay]);
+  }, [replay, isWerewolfBlindNow]);
 
   const currentBoardState = timeline?.states[Math.min(stepIdx, (timeline?.states.length ?? 1) - 1)];
   const currentEvents = timeline?.events[Math.min(stepIdx, (timeline?.events.length ?? 1) - 1)] ?? [];
@@ -310,6 +328,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
           state={currentBoardState as WerewolfState}
           slots={werewolfSlots}
           events={currentEvents}
+          blindView={isWerewolfBlindNow}
         />
       );
     }
@@ -346,8 +365,24 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
         <span className="px-section-title">
           <IconScroll size={14} />
           <span>战后逐手回放</span>
-          {(match.gameId === 'doudizhu' || match.gameId === 'werewolf') && (
-            <span className="replay-god-pill">上帝视角</span>
+          {match.gameId === 'doudizhu' && <span className="replay-god-pill">上帝视角</span>}
+          {match.gameId === 'werewolf' && (
+            <span className="ww-pov-toggle" style={{ marginLeft: 4 }}>
+              <button
+                type="button"
+                className={`ww-pov-btn ${!blindView ? 'active' : ''}`}
+                onClick={() => setBlindView(false)}
+              >
+                上帝视角
+              </button>
+              <button
+                type="button"
+                className={`ww-pov-btn ${blindView ? 'active blind' : ''}`}
+                onClick={() => setBlindView(true)}
+              >
+                闭眼推理
+              </button>
+            </span>
           )}
         </span>
         {replay && (
@@ -487,32 +522,44 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
                   {currentFrame.kind === 'undo' && currentFrame.note && (
                     <div className="replay-undo-banner">{currentFrame.note}</div>
                   )}
-                  {currentFrame.actors.map((actor, idx) => (
-                    <div key={`${currentFrame.seq}_${actor.side}_${idx}`} className={`replay-actor-row side-${actor.side}`}>
-                      <div className="replay-actor-top">
-                        <PixelAvatar avatar={actor.avatar} size={22} />
-                        <span className="replay-actor-name">
-                          {sideLabel(actor.side, replay.gameId)} · {actor.playerName}
-                        </span>
-                        <span className="replay-action-badge">{actor.action}</span>
-                        {formatLatency(actor.latencyMs) && (
-                          <span className="replay-meta-chip">{formatLatency(actor.latencyMs)}</span>
+                  {currentFrame.actors.map((actor, idx) => {
+                    const maskedNight = isWerewolfBlindNow && isWerewolfSecretAction(actor.action);
+                    if (maskedNight) {
+                      return (
+                        <div key={`${currentFrame.seq}_${actor.side}_${idx}`} className="replay-actor-row">
+                          <div className="replay-actor-empty">
+                            夜间秘密行动已隐藏（闭眼推理模式 · 切回上帝视角或播到终局自动亮牌）
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key={`${currentFrame.seq}_${actor.side}_${idx}`} className={`replay-actor-row side-${actor.side}`}>
+                        <div className="replay-actor-top">
+                          <PixelAvatar avatar={actor.avatar} size={22} />
+                          <span className="replay-actor-name">
+                            {sideLabel(actor.side, replay.gameId)} · {actor.playerName}
+                          </span>
+                          <span className="replay-action-badge">{actor.action}</span>
+                          {formatLatency(actor.latencyMs) && (
+                            <span className="replay-meta-chip">{formatLatency(actor.latencyMs)}</span>
+                          )}
+                          {(actor.tokens ?? 0) > 0 && (
+                            <span className="replay-meta-chip">{actor.tokens}t</span>
+                          )}
+                        </div>
+                        {!isWerewolfBlindNow && actor.thought && (
+                          <div className="replay-actor-thought">
+                            <span className="replay-field-tag">思考</span>
+                            <span>{actor.thought}</span>
+                          </div>
                         )}
-                        {(actor.tokens ?? 0) > 0 && (
-                          <span className="replay-meta-chip">{actor.tokens}t</span>
+                        {actor.taunt && (
+                          <div className="replay-actor-taunt">「{actor.taunt}」</div>
                         )}
                       </div>
-                      {actor.thought && (
-                        <div className="replay-actor-thought">
-                          <span className="replay-field-tag">思考</span>
-                          <span>{actor.thought}</span>
-                        </div>
-                      )}
-                      {actor.taunt && (
-                        <div className="replay-actor-taunt">「{actor.taunt}」</div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
@@ -585,8 +632,11 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
                   {replay.frames.map((frame, i) => {
                     const frameStep = i + 1;
                     const isActive = stepIdx === frameStep;
-                    const summary =
-                      frame.kind === 'undo'
+                    const isMaskedNightFrame =
+                      isWerewolfBlindNow && frame.actors.every((a) => isWerewolfSecretAction(a.action));
+                    const summary = isMaskedNightFrame
+                      ? '夜间秘密行动（闭眼隐藏）'
+                      : frame.kind === 'undo'
                         ? `${frame.actors[0]?.playerName ?? ''} 悔棋回退`
                         : frame.kind === 'speech'
                           ? `${sideLabel(frame.actors[0]?.side ?? 'red', replay.gameId)} ${frame.actors[0]?.playerName ?? ''} 发言：${frame.actors[0]?.taunt ?? ''}`

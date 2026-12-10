@@ -138,6 +138,8 @@ export interface CommentaryEntry {
   turn: number;
   tokens: number;
   timestamp: number;
+  /** True for secret-phase actions (e.g. Werewolf night wolf/seer/witch turns) hidden in Blind Deduction mode */
+  secret?: boolean;
 }
 
 export interface BenchSeat {

@@ -72,6 +72,8 @@ interface Props {
   slots?: Partial<Record<Side, PlayerSlot | null>>;
   events?: GameEvent[];
   mini?: boolean;
+  /** When true, hides roles, night whispers, seer checks, potions & night acting indicators until match finishes */
+  blindView?: boolean;
 }
 
 const SIDES: Side[] = ['red', 'blue', 'green', 'yellow', 'purple', 'orange'];
@@ -209,6 +211,16 @@ function drawRoleSprite(
     ctx.fillRect(20, 18, 4, 6);
     ctx.fillStyle = '#fffdf4';
     ctx.fillRect(21, 16, 2, 2);
+  } else if (role === 'unknown') {
+    // Mystery hooded figure for Blind Deduction mode
+    ctx.fillStyle = '#3b4642';
+    ctx.fillRect(6, 2, 16, 15);
+    ctx.fillStyle = '#202924';
+    ctx.fillRect(8, 6, 12, 10);
+    ctx.fillStyle = '#f5ce54';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 14, 15);
   } else {
     // Villager straw hat / tunic
     ctx.fillStyle = '#d4a74e';
@@ -226,14 +238,16 @@ function drawRoleSprite(
   ctx.restore();
 }
 
-export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], mini = false }) => {
+export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], mini = false, blindView = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef(state);
   const slotsRef = useRef(slots);
+  const blindRef = useRef(blindView);
   const lastTurnRef = useRef(-1);
 
   stateRef.current = state;
   slotsRef.current = slots;
+  blindRef.current = blindView;
 
   // Trigger 16-bit Web Audio SFX on turn events
   useEffect(() => {
@@ -263,6 +277,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
     const render = (now: number) => {
       const s = stateRef.current;
       const curSlots = slotsRef.current;
+      const hideSecrets = Boolean(blindRef.current && s.phase !== 'finished');
       const t = now / 1000;
       ctx.imageSmoothingEnabled = false;
 
@@ -404,7 +419,9 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       ctx.fillStyle = '#fffdf4';
       ctx.font = 'bold 12px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`第 ${s.day || 1} 天 · ${PHASE_LABEL[s.phase] ?? s.phase}`, 99, 23);
+      const displayPhaseLabel =
+        hideSecrets && night ? '黑夜请闭眼' : PHASE_LABEL[s.phase] ?? s.phase;
+      ctx.fillText(`第 ${s.day || 1} 天 · ${displayPhaseLabel}`, 99, 23);
 
       // Alive counters
       const aliveCount = SIDES.filter((side) => s.alive?.[side]).length;
@@ -413,14 +430,14 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       ctx.font = 'bold 11px monospace';
       ctx.textAlign = 'left';
       ctx.fillText(`存活 ${aliveCount}/6`, 202, 23);
-      if (s.roles && Object.values(s.roles).some((r) => r === 'werewolf')) {
+      if (!hideSecrets && s.roles && Object.values(s.roles).some((r) => r === 'werewolf')) {
         ctx.fillStyle = '#f28b82';
         ctx.fillText(`狼人 ${aliveWolves}/2`, 276, 23);
       }
 
       // God-View Witch Potions & Turn pill on right
       const potionX = 368;
-      if (s.witchAntidote !== undefined && s.witchAntidote !== null) {
+      if (!hideSecrets && s.witchAntidote !== undefined && s.witchAntidote !== null) {
         ctx.fillStyle = s.witchAntidote ? '#2c7d6e' : '#3a4240';
         ctx.fillRect(potionX, 9, 54, 20);
         ctx.fillStyle = s.witchAntidote ? '#c8fff1' : '#85918d';
@@ -428,7 +445,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         ctx.textAlign = 'center';
         ctx.fillText(s.witchAntidote ? '解药:1' : '解药:0', potionX + 27, 22);
       }
-      if (s.witchPoison !== undefined && s.witchPoison !== null) {
+      if (!hideSecrets && s.witchPoison !== undefined && s.witchPoison !== null) {
         ctx.fillStyle = s.witchPoison ? '#7b388c' : '#3a4240';
         ctx.fillRect(potionX + 60, 9, 54, 20);
         ctx.fillStyle = s.witchPoison ? '#f5d4ff' : '#85918d';
@@ -437,10 +454,10 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         ctx.fillText(s.witchPoison ? '毒药:1' : '毒药:0', potionX + 87, 22);
       }
 
-      ctx.fillStyle = '#f5ce54';
+      ctx.fillStyle = hideSecrets ? '#a8e6cf' : '#f5ce54';
       ctx.font = 'bold 11px monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(`上帝视角 · R${s.turn ?? 0}`, W - 12, 23);
+      ctx.fillText(`${hideSecrets ? '闭眼推理' : '上帝视角'} · R${s.turn ?? 0}`, W - 12, 23);
 
       // 3. Central Village Campfire / Council Stage (x: 180, y: 48, w: 280, h: 158)
       const cx = 180;
@@ -507,7 +524,10 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       }
 
       // Headline & Seer Check Pills inside Center Panel
-      const headline = s.lastHeadline || '等待 6 名 AI 玩家落座开局…';
+      const headline =
+        hideSecrets && night
+          ? '夜幕降临，村庄陷入沉睡（闭眼模式隐藏夜间行动）'
+          : s.lastHeadline || '等待 6 名 AI 玩家落座开局…';
       ctx.fillStyle = night ? '#e4eaf8' : '#243628';
       ctx.font = 'bold 11px monospace';
       ctx.textAlign = 'center';
@@ -516,8 +536,8 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         ctx.fillText(line, midX, cy + 104 + idx * 15);
       });
 
-      // Seer check badges (God-View)
-      if (s.seerChecks && s.seerChecks.length > 0) {
+      // Seer check badges (God-View only)
+      if (!hideSecrets && s.seerChecks && s.seerChecks.length > 0) {
         const recentChecks = s.seerChecks.slice(-3);
         const pillW = 82;
         const startX = midX - (recentChecks.length * (pillW + 6) - 6) / 2;
@@ -558,7 +578,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       ctx.font = 'bold 10.5px monospace';
       ctx.textAlign = 'left';
       const boxTitle =
-        night && s.wolfChat && s.wolfChat.length > 0
+        !hideSecrets && night && s.wolfChat && s.wolfChat.length > 0
           ? '暗夜密报 & 村落日志'
           : '最新完整发言（全史见左侧）';
       ctx.fillText(boxTitle, bx + 11, by + 19);
@@ -567,7 +587,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       let cursorY = by + 39;
       const maxCursorY = by + bh - 8;
 
-      if (night && s.wolfChat && s.wolfChat.length > 0) {
+      if (!hideSecrets && night && s.wolfChat && s.wolfChat.length > 0) {
         const lastWolf = s.wolfChat[s.wolfChat.length - 1];
         ctx.font = 'bold 10px monospace';
         const wolfLines = wrapText(
@@ -656,8 +676,8 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         const seatNum = idx + 1;
         const { x, y } = seatCoords[side];
         const alive = s.alive?.[side] ?? true;
-        const role: WerewolfRole = s.roles?.[side] ?? 'unknown';
-        const isActive = s.phase !== 'finished' && s.activeSide === side;
+        const role: WerewolfRole = hideSecrets ? 'unknown' : s.roles?.[side] ?? 'unknown';
+        const isActive = s.phase !== 'finished' && s.activeSide === side && !(hideSecrets && night);
         const slot = curSlots?.[side];
         const displayName = slot?.name ?? s.seatNames?.[side] ?? `${seatNum}号空位`;
         const col = SEAT_COLORS[side];
@@ -703,7 +723,11 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
         if (!alive) {
           const death = s.deathInfo?.[side];
           const causeStr =
-            death?.cause === 'vote' ? '公投出局' : death?.cause === 'poison' ? '被毒出局' : '昨夜倒牌';
+            death?.cause === 'vote'
+              ? '公投出局'
+              : !hideSecrets && death?.cause === 'poison'
+                ? '被毒出局'
+                : '昨夜倒牌';
           ctx.fillStyle = '#8c2323';
           ctx.fillText(`D${death?.day ?? '?'} ${causeStr}`, x + 46, y + 66);
         } else if (isActive) {
@@ -732,7 +756,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
           ctx.font = 'bold 10.5px monospace';
           ctx.textAlign = 'center';
           ctx.fillText(voteStr, x + cardW / 2, y + 101);
-        } else if (night && s.pendingWolfTarget === side) {
+        } else if (!hideSecrets && night && s.pendingWolfTarget === side) {
           // God-View wolf knife reticle
           ctx.fillStyle = '#8c2323';
           ctx.fillRect(x + 8, y + 86, cardW - 16, 22);
