@@ -1025,14 +1025,114 @@ canvas {
   display: block;
 }
 
-/* Left Sidebar Split (Queue + Bench) */
+/* Left Sidebar Split (Queue + Live Fighter Chat) */
 .sidebar-split-block {
-  flex: 1;
+  flex: 0.8;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow: hidden;
+}
+
+.sidebar-split-block.sidebar-chat-block {
+  flex: 1.35;
+}
+
+.fighter-chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  padding-right: 2px;
+}
+
+.fighter-chat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 7px;
+  background: var(--cream);
+  border: 2px solid var(--ink);
+  border-left-width: 4px;
+  box-shadow: 2px 2px 0 rgba(36, 54, 40, 0.12);
+}
+
+.fighter-chat-item.side-red {
+  border-left-color: var(--red);
+  background: #fff7f4;
+}
+
+.fighter-chat-item.side-blue {
+  border-left-color: var(--blue);
+  background: #f3f8fe;
+}
+
+.fighter-chat-item.side-green {
+  border-left-color: #b88b1e;
+  background: #fdf9e8;
+}
+
+.fighter-chat-item.side-yellow {
+  border-left-color: #c88b1e;
+  background: #fefae8;
+}
+
+.fighter-chat-item.side-purple {
+  border-left-color: #7c4db8;
+  background: #f8f4fe;
+}
+
+.fighter-chat-item.side-orange {
+  border-left-color: #d1682a;
+  background: #fff6f0;
+}
+
+.fighter-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fighter-chat-speaker {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.fighter-chat-turn {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  background: var(--cream-deep);
+  border: 1px solid rgba(36, 54, 40, 0.45);
+  color: var(--ink-soft);
+  flex-shrink: 0;
+}
+
+.fighter-chat-msg {
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.fighter-chat-thought {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--ink-soft);
+  border-top: 1px dashed rgba(36, 54, 40, 0.25);
+  padding-top: 3px;
+  word-break: break-word;
 }
 
 .slot-badges {
@@ -3049,6 +3149,10 @@ canvas {
 
   .queue-list {
     max-height: 200px;
+  }
+
+  .fighter-chat-list {
+    max-height: 220px;
   }
 
   .sidebar-split-block {

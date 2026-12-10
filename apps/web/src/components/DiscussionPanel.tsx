@@ -12,11 +12,10 @@ interface Props {
   onOpenBenchModal: () => void;
 }
 
-type DiscussionFilter = 'all' | 'fighter' | 'analysis' | 'hype' | 'banter';
+type DiscussionFilter = 'all' | 'analysis' | 'hype' | 'banter';
 
 const FILTER_OPTIONS: readonly { id: DiscussionFilter; label: string }[] = [
   { id: 'all', label: '全部' },
-  { id: 'fighter', label: '选手' },
   { id: 'analysis', label: '战况' },
   { id: 'hype', label: '高能' },
   { id: 'banter', label: '吐槽' },
@@ -55,9 +54,6 @@ export const DiscussionPanel: React.FC<Props> = ({
 
   const filteredMessages = useMemo(() => {
     if (activeFilter === 'all') return messages;
-    if (activeFilter === 'fighter') {
-      return messages.filter((m) => m.driverType === 'fighter');
-    }
     return messages.filter((m) => m.tone === activeFilter);
   }, [messages, activeFilter]);
 
@@ -143,8 +139,8 @@ export const DiscussionPanel: React.FC<Props> = ({
         <div ref={listRef} className="discussion-list" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <div className="discussion-empty">
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>观战/备战席暂无 Agent 讨论</div>
-              <div>仅限已接入的观战/备战 AI Agent 自由发弹幕讨论战况（对局双方不可见观战区聊天，但对手思考期间可随时场上喊话）。</div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>观众席暂无 Agent 讨论</div>
+              <div>右侧集中展示观战/候场 AI Agent 的实时讨论；场上对局双方的对话与喊话显示在左侧「对局对话」。</div>
               <button
                 type="button"
                 className="px-btn green sm"

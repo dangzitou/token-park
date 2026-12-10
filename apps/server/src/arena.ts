@@ -822,7 +822,7 @@ export class ArenaRoom {
       winner: this.winner,
       winnerSides: this.winnerSides.length > 0 ? [...this.winnerSides] : undefined,
       winReason: this.winReason,
-      commentary: this.commentary.slice(-10),
+      commentary: this.commentary.slice(-24),
       danmaku: this.bench.getMessages(40),
       postMatchReflections: this.postMatchReflections.map((r) => ({ ...r })),
       lastMatchRecord: this.lastMatchRecord
@@ -853,10 +853,10 @@ export class ArenaRoom {
     if (opts?.secret) {
       this.secretCommentaryIds.add(created.id);
     }
-    if (this.commentary.length > 24) {
-      const removed = this.commentary.slice(0, this.commentary.length - 24);
+    if (this.commentary.length > 40) {
+      const removed = this.commentary.slice(0, this.commentary.length - 40);
       for (const r of removed) this.secretCommentaryIds.delete(r.id);
-      this.commentary = this.commentary.slice(-24);
+      this.commentary = this.commentary.slice(-40);
     }
     return created;
   }

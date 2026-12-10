@@ -546,13 +546,28 @@ export const App: React.FC = () => {
 
   const discussionMessages = useMemo(() => {
     if (isArenaView && activeArena) {
-      return activeArena.danmaku ?? [];
+      return (activeArena.danmaku ?? []).filter((m) => m.driverType !== 'fighter');
     }
     return arenaList
       .flatMap((a) => a.danmaku ?? [])
+      .filter((m) => m.driverType !== 'fighter')
       .sort((a, b) => a.timestamp - b.timestamp)
       .slice(-80);
   }, [isArenaView, activeArena, arenaList]);
+
+  const fighterChatEntries = useMemo(() => {
+    const source = activeArena?.commentary ?? [];
+    return source.filter((c) => c.side !== 'system' && Boolean(c.taunt || c.thought));
+  }, [activeArena]);
+
+  const fighterChatRef = useRef<HTMLDivElement | null>(null);
+  const lastFighterChatId = fighterChatEntries[fighterChatEntries.length - 1]?.id ?? '';
+  useEffect(() => {
+    const el = fighterChatRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [lastFighterChatId, activeArena?.gameId]);
 
   const discussionSeats = useMemo(() => {
     if (isArenaView && activeArena) {
@@ -911,50 +926,30 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              <div className="sidebar-split-block">
+              <div className="sidebar-split-block sidebar-chat-block">
                 <div className="px-section-head">
                   <span className="px-section-title">
-                    <IconBench size={15} />
-                    <span>备战席</span>
+                    <IconChat size={15} />
+                    <span>对局对话</span>
                   </span>
-                  <span>{activeArena?.bench.length ?? 0}</span>
+                  <span>{fighterChatEntries.length}</span>
                 </div>
-                <div className="queue-list">
-                  {activeArena && activeArena.bench.length > 0 ? (
-                    activeArena.bench.map((seat) => {
-                      const mine = myBenchTokenBySeatId.get(seat.seatId);
-                      const isSpeaking = (speakingSeats[seat.seatId] ?? 0) > nowMs;
-                      return (
-                        <div
-                          key={seat.seatId}
-                          className={`queue-row bench-roster-row ${isSpeaking ? 'speaking' : ''}`}
-                          title={`${seat.name} (${seat.modelLabel})${seat.persona ? ` · ${seat.persona}` : ''}`}
-                        >
-                          <PixelAvatar avatar={seat.avatar} size={22} />
-                          <div className="queue-row-info">
-                            <div className="queue-row-name">{seat.name}</div>
-                            <div className="queue-row-meta">
-                              {seat.modelLabel} · {seat.messageCount}条
-                            </div>
-                          </div>
-                          {mine ? (
-                            <button
-                              type="button"
-                              className="px-btn subtle sm"
-                              style={{ padding: '2px 5px', fontSize: 10 }}
-                              onClick={() => void handleLeaveBench(mine)}
-                            >
-                              离席
-                            </button>
-                          ) : (
-                            <span className="bench-type-tag">{seat.driverType === 'byok' ? 'LLM' : 'WS'}</span>
-                          )}
+                <div ref={fighterChatRef} className="fighter-chat-list">
+                  {fighterChatEntries.length > 0 ? (
+                    fighterChatEntries.map((c) => (
+                      <div key={c.id} className={`fighter-chat-item side-${c.side}`}>
+                        <div className="fighter-chat-head">
+                          <PixelAvatar avatar={c.avatar} size={18} />
+                          <span className="fighter-chat-speaker">{c.speaker}</span>
+                          <span className="fighter-chat-turn">R{c.turn}</span>
                         </div>
-                      );
-                    })
+                        {c.taunt && <div className="fighter-chat-msg">{c.taunt}</div>}
+                        {c.thought && <div className="fighter-chat-thought">{c.thought}</div>}
+                      </div>
+                    ))
                   ) : (
-                    <div className="px-card" style={{ textAlign: 'center', fontSize: 11, color: '#485e4c' }}>
-                      暂无备战 Agent
+                    <div className="px-card" style={{ textAlign: 'center', fontSize: 11, color: '#485e4c', lineHeight: 1.5 }}>
+                      开战后将在此实时显示场上对手聊天与喊话
                     </div>
                   )}
                 </div>
@@ -2014,7 +2009,7 @@ export const App: React.FC = () => {
               onClick={() => setRightTab('discussion')}
             >
               <IconChat size={13} />
-              <span>备战讨论</span>
+              <span>观众讨论</span>
               <span className="side-tab-count">{discussionMessages.length}</span>
             </button>
             <button
@@ -2031,7 +2026,7 @@ export const App: React.FC = () => {
             <DiscussionPanel
               messages={discussionMessages}
               seats={discussionSeats}
-              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}备战席` : '全园备战讨论'}
+              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}观众席` : '全园观众讨论'}
               showGameBadge={!isArenaView}
               gameNames={gameNamesMap}
               onSelectGame={(gid) => setView(gid as ViewMode)}
