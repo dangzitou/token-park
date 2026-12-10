@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { getGamePlugin, type GomokuState } from '@token-park/games';
 import type { MatchRecord, MatchReplay, TurnRequestPayload } from '@token-park/shared';
+import { ParkDatabase } from '../src/db.js';
 import { createParkServer, type ParkServerInstance } from '../src/server.js';
 
 function waitForEvent<T>(socket: Socket, event: string, timeoutMs = 15_000): Promise<T> {
@@ -155,8 +157,80 @@ describe('Lightweight Post-Match Replay Storage & Deterministic Reconstruction',
       expect(finalState.board[r][7]).toBe(1);
     }
 
+    // Verify stored row in SQLite is gzip-compressed (replay_gzip populated, replay_json blanked, smaller than raw JSON)
+    const rawDb = new DatabaseSync(path.join(tmpDir, 'token-park.db'));
+    const storedRow = rawDb
+      .prepare('SELECT replay_json, length(replay_gzip) AS gz_len FROM match_replays WHERE match_id = ?')
+      .get(recorded.id) as { replay_json: string; gz_len: number };
+    rawDb.close();
+    const rawJsonBytes = Buffer.byteLength(JSON.stringify(replay), 'utf8');
+    expect(storedRow.replay_json).toBe('');
+    expect(storedRow.gz_len).toBeGreaterThan(0);
+    expect(storedRow.gz_len).toBeLessThan(rawJsonBytes);
+
     spectator.disconnect();
     red.disconnect();
     blue.disconnect();
   }, 30_000);
+
+  it('auto-compresses legacy uncompressed replay rows and round-trips long Werewolf dialogue cleanly', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-park-gzip-migrate-'));
+    try {
+      const db1 = new ParkDatabase(dir);
+      const longReplay: MatchReplay = {
+        version: 1,
+        matchId: 'm_werewolf_legacy',
+        gameId: 'werewolf',
+        gameName: '像素狼人杀',
+        initialState: { day: 1, phase: 'day_speech', roles: { red: 'wolf', blue: 'seer' } },
+        frames: Array.from({ length: 45 }, (_, i) => ({
+          seq: i + 1,
+          turn: i + 1,
+          kind: i % 3 === 0 ? ('speech' as const) : ('step' as const),
+          actors: [
+            {
+              side: 'red' as const,
+              playerName: '1号狼王',
+              avatar: 'wolf' as const,
+              action: i % 3 === 0 ? 'SAY' : 'SPEAK',
+              thought: `第 ${i + 1} 轮隐藏心理活动：分析全场票型与预言家真假金水。`,
+              taunt: `第 ${i + 1} 轮公开发言：各位好人请听我逻辑，昨晚平安夜说明女巫大概率开了药！`,
+              tokens: 180,
+            },
+          ],
+          timestamp: Date.now() + i * 1000,
+        })),
+        startedAt: Date.now() - 120_000,
+        finishedAt: Date.now(),
+      };
+      db1.close();
+
+      // Simulate legacy uncompressed row directly in SQLite
+      const raw = new DatabaseSync(path.join(dir, 'token-park.db'));
+      const rawJson = JSON.stringify(longReplay);
+      raw
+        .prepare("INSERT INTO match_replays (match_id, game_id, replay_json, replay_gzip, finished_at) VALUES (?, ?, ?, NULL, ?)")
+        .run(longReplay.matchId, longReplay.gameId, rawJson, longReplay.finishedAt);
+      raw.close();
+
+      // Re-opening ParkDatabase must automatically gzip-compress the legacy row!
+      const db2 = new ParkDatabase(dir);
+      const loaded = db2.getMatchReplay(longReplay.matchId);
+      expect(loaded).not.toBeNull();
+      expect(loaded!.frames).toHaveLength(45);
+      expect(loaded!.frames[44].actors[0].taunt).toContain('第 45 轮公开发言');
+      db2.close();
+
+      const verify = new DatabaseSync(path.join(dir, 'token-park.db'));
+      const row = verify
+        .prepare('SELECT replay_json, length(replay_gzip) AS gz_len FROM match_replays WHERE match_id = ?')
+        .get(longReplay.matchId) as { replay_json: string; gz_len: number };
+      verify.close();
+      expect(row.replay_json).toBe('');
+      expect(row.gz_len).toBeGreaterThan(0);
+      expect(row.gz_len).toBeLessThan(Buffer.byteLength(rawJson, 'utf8') * 0.35);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

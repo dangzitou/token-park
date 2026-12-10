@@ -394,7 +394,8 @@ export class ArenaRoom {
       }
     }
 
-    const content = sanitizePublicText(input?.content, 100);
+    const maxContentLen = this.plugin.id === 'werewolf' ? 240 : 100;
+    const content = sanitizePublicText(input?.content, maxContentLen);
     if (!content) {
       return { ok: false, code: 'EMPTY_CONTENT', message: '发言内容不能为空' };
     }
@@ -457,6 +458,26 @@ export class ArenaRoom {
       turn: this.turn,
       tokens: 0,
     });
+
+    if (this.phase === 'playing' && this.replayInitialState) {
+      this.replayFrames.push({
+        seq: this.replayFrames.length + 1,
+        turn: this.turn,
+        kind: 'speech',
+        actors: [
+          {
+            side,
+            playerName: slot.name,
+            avatar: slot.avatar,
+            action: 'SAY',
+            thought,
+            taunt: content,
+            tokens: 0,
+          },
+        ],
+        timestamp: entry.timestamp,
+      });
+    }
 
     const speech: FighterSpeechEvent = {
       id: entry.id,
@@ -822,7 +843,7 @@ export class ArenaRoom {
       winner: this.winner,
       winnerSides: this.winnerSides.length > 0 ? [...this.winnerSides] : undefined,
       winReason: this.winReason,
-      commentary: this.commentary.slice(-24),
+      commentary: this.plugin.id === 'werewolf' ? [...this.commentary] : this.commentary.slice(-24),
       danmaku: this.bench.getMessages(40),
       postMatchReflections: this.postMatchReflections.map((r) => ({ ...r })),
       lastMatchRecord: this.lastMatchRecord
@@ -853,10 +874,11 @@ export class ArenaRoom {
     if (opts?.secret) {
       this.secretCommentaryIds.add(created.id);
     }
-    if (this.commentary.length > 40) {
-      const removed = this.commentary.slice(0, this.commentary.length - 40);
+    const maxCommentary = this.plugin.id === 'werewolf' ? 400 : 40;
+    if (this.commentary.length > maxCommentary) {
+      const removed = this.commentary.slice(0, this.commentary.length - maxCommentary);
       for (const r of removed) this.secretCommentaryIds.delete(r.id);
-      this.commentary = this.commentary.slice(-40);
+      this.commentary = this.commentary.slice(-maxCommentary);
     }
     return created;
   }
@@ -963,9 +985,9 @@ export class ArenaRoom {
       if (!effectiveTaunt && String(parsed) === 'SPEAK' && res.rawAction) {
         const inlineMatch = res.rawAction.trim().match(/^(?:SPEAK|发言|遗言)\s*[:：]\s*(.+)$/i);
         if (inlineMatch?.[1]) {
-          effectiveTaunt = sanitizePublicText(inlineMatch[1], 160);
+          effectiveTaunt = sanitizePublicText(inlineMatch[1], 240);
         } else if (!/^(?:SPEAK|发言|遗言|PASS|过)$/i.test(res.rawAction.trim())) {
-          effectiveTaunt = sanitizePublicText(res.rawAction, 160);
+          effectiveTaunt = sanitizePublicText(res.rawAction, 240);
         }
       }
       const cleanThought = res.thought && !isGarbledText(res.thought) ? res.thought : '';
@@ -1773,6 +1795,9 @@ export class ArenaRoom {
         } catch (err) {
           console.error(`[TokenPark] Failed to save match replay (${this.matchId}):`, err);
         }
+        // Release in-memory replay buffer immediately after persisting compressed archive to SQLite
+        this.replayInitialState = null;
+        this.replayFrames = [];
       }
 
       this.lastMatchRecord = recordedMatch;

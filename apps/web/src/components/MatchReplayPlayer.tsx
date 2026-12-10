@@ -32,8 +32,28 @@ interface Props {
 const SPEEDS = [0.5, 1, 2, 4] as const;
 type ReplaySpeed = (typeof SPEEDS)[number];
 
-// Client-side immutable cache so revisiting a match hits the server 0 times
+// Bounded LRU cache so active replays switch instantaneously while unused ones are evicted from browser RAM
+const MAX_CACHED_REPLAYS = 8;
 const replayCache = new Map<string, MatchReplay | null>();
+
+function getCachedReplay(matchId: string): MatchReplay | null | undefined {
+  if (!replayCache.has(matchId)) return undefined;
+  const val = replayCache.get(matchId);
+  // Refresh LRU recency
+  replayCache.delete(matchId);
+  replayCache.set(matchId, val ?? null);
+  return val;
+}
+
+function setCachedReplay(matchId: string, val: MatchReplay | null): void {
+  if (replayCache.has(matchId)) replayCache.delete(matchId);
+  replayCache.set(matchId, val);
+  while (replayCache.size > MAX_CACHED_REPLAYS) {
+    const oldestKey = replayCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    replayCache.delete(oldestKey);
+  }
+}
 
 function sideLabel(side: Side, gameId: string): string {
   if (gameId === 'werewolf') {
@@ -87,6 +107,12 @@ function computeTimeline(replay: MatchReplay): ComputedTimeline {
       continue;
     }
 
+    if (frame.kind === 'speech') {
+      states.push(states[states.length - 1]);
+      events.push([]);
+      continue;
+    }
+
     const prevState = states[states.length - 1];
     const meta: Partial<Record<Side, StepActionMeta>> = {};
     for (const actor of frame.actors) {
@@ -111,28 +137,30 @@ function computeTimeline(replay: MatchReplay): ComputedTimeline {
 }
 
 export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
-  const [replay, setReplay] = useState<MatchReplay | null | undefined>(() =>
-    replayCache.has(match.id) ? replayCache.get(match.id) : undefined,
-  );
+  const [replay, setReplay] = useState<MatchReplay | null | undefined>(() => getCachedReplay(match.id));
   const [loading, setLoading] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
+  const [logMode, setLogMode] = useState<'dialogue' | 'moves'>(() =>
+    match.gameId === 'werewolf' ? 'dialogue' : 'moves',
+  );
   const activeLogRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setPlaying(false);
     setStepIdx(0);
+    setLogMode(match.gameId === 'werewolf' ? 'dialogue' : 'moves');
 
-    if (replayCache.has(match.id)) {
-      const cached = replayCache.get(match.id) ?? null;
+    const cached = getCachedReplay(match.id);
+    if (cached !== undefined) {
       setReplay(cached);
       setLoading(false);
       return;
     }
 
     if (match.hasReplay === false) {
-      replayCache.set(match.id, null);
+      setCachedReplay(match.id, null);
       setReplay(null);
       setLoading(false);
       return;
@@ -151,7 +179,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
       .catch(() => null)
       .then((loaded) => {
         if (cancelled) return;
-        replayCache.set(match.id, loaded);
+        setCachedReplay(match.id, loaded);
         setReplay(loaded);
         setLoading(false);
       });
@@ -159,7 +187,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
     return () => {
       cancelled = true;
     };
-  }, [match.id, match.hasReplay]);
+  }, [match.id, match.gameId, match.hasReplay]);
 
   const timeline = useMemo(() => {
     if (!replay) return null;
@@ -219,6 +247,38 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
     }
     return map;
   }, [match]);
+
+  const dialogueEntries = useMemo(() => {
+    if (!replay) return [];
+    const list: Array<{
+      step: number;
+      turn: number;
+      side: Side;
+      playerName: string;
+      avatar: MatchRecord['participants'][number]['avatar'];
+      action: string;
+      taunt: string;
+      thought?: string;
+    }> = [];
+    for (let i = 0; i < replay.frames.length; i += 1) {
+      const frame = replay.frames[i];
+      for (const actor of frame.actors) {
+        if (actor.taunt || actor.thought) {
+          list.push({
+            step: i + 1,
+            turn: frame.turn,
+            side: actor.side,
+            playerName: actor.playerName,
+            avatar: actor.avatar,
+            action: actor.action,
+            taunt: actor.taunt || `执行 ${actor.action}`,
+            thought: actor.thought,
+          });
+        }
+      }
+    }
+    return list;
+  }, [replay]);
 
   const currentBoardState = timeline?.states[Math.min(stepIdx, (timeline?.states.length ?? 1) - 1)];
   const currentEvents = timeline?.events[Math.min(stepIdx, (timeline?.events.length ?? 1) - 1)] ?? [];
@@ -412,7 +472,9 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
                     ? '开局初始盘面'
                     : currentFrame?.kind === 'undo'
                       ? `第 ${stepIdx} 步 · 悔棋回退`
-                      : `第 ${stepIdx} 步（R${currentFrame?.turn ?? stepIdx}）操作详情`}
+                      : currentFrame?.kind === 'speech'
+                        ? `第 ${stepIdx} 步（R${currentFrame.turn}）场上发言`
+                        : `第 ${stepIdx} 步（R${currentFrame?.turn ?? stepIdx}）操作详情`}
                 </span>
               </div>
 
@@ -457,48 +519,98 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
 
             <div className="replay-log-card">
               <div className="replay-current-head">
-                <span>全程招法记录（点击任意步跳转）</span>
-                <span>{totalSteps} 步</span>
+                <div className="replay-log-tabs">
+                  <button
+                    type="button"
+                    className={`replay-log-tab ${logMode === 'dialogue' ? 'active' : ''}`}
+                    onClick={() => setLogMode('dialogue')}
+                  >
+                    完整对话 ({dialogueEntries.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`replay-log-tab ${logMode === 'moves' ? 'active' : ''}`}
+                    onClick={() => setLogMode('moves')}
+                  >
+                    全程招法 ({totalSteps})
+                  </button>
+                </div>
               </div>
-              <div className="replay-log-list">
-                <button
-                  type="button"
-                  ref={stepIdx === 0 ? activeLogRef : null}
-                  className={`replay-log-item ${stepIdx === 0 ? 'active' : ''}`}
-                  onClick={() => {
-                    setPlaying(false);
-                    setStepIdx(0);
-                  }}
-                >
-                  <span className="replay-log-idx">0</span>
-                  <span className="replay-log-summary">开局初始局面</span>
-                </button>
-                {replay.frames.map((frame, i) => {
-                  const frameStep = i + 1;
-                  const isActive = stepIdx === frameStep;
-                  const summary =
-                    frame.kind === 'undo'
-                      ? `${frame.actors[0]?.playerName ?? ''} 悔棋回退`
-                      : frame.actors
-                          .map((a) => `${sideLabel(a.side, replay.gameId)} ${a.playerName}: ${a.action}`)
-                          .join(' / ');
-                  return (
-                    <button
-                      key={frame.seq}
-                      type="button"
-                      ref={isActive ? activeLogRef : null}
-                      className={`replay-log-item ${isActive ? 'active' : ''} ${frame.kind === 'undo' ? 'undo' : ''}`}
-                      onClick={() => {
-                        setPlaying(false);
-                        setStepIdx(frameStep);
-                      }}
-                    >
-                      <span className="replay-log-idx">{frameStep}</span>
-                      <span className="replay-log-summary">{summary}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {logMode === 'dialogue' ? (
+                <div className="replay-log-list replay-dialogue-list">
+                  {dialogueEntries.length === 0 ? (
+                    <div className="replay-actor-empty">本局暂无选手发言记录</div>
+                  ) : (
+                    dialogueEntries.map((d, idx) => {
+                      const isActive = stepIdx === d.step;
+                      return (
+                        <button
+                          key={`${d.step}_${d.side}_${idx}`}
+                          type="button"
+                          ref={isActive ? activeLogRef : null}
+                          className={`replay-dialogue-item side-${d.side} ${isActive ? 'active' : ''}`}
+                          onClick={() => {
+                            setPlaying(false);
+                            setStepIdx(d.step);
+                          }}
+                        >
+                          <div className="replay-dialogue-head">
+                            <PixelAvatar avatar={d.avatar} size={16} />
+                            <span className="replay-dialogue-speaker">
+                              {sideLabel(d.side, replay.gameId)} · {d.playerName}
+                            </span>
+                            <span className="replay-log-idx">#{d.step}</span>
+                          </div>
+                          <div className="replay-dialogue-text">{d.taunt}</div>
+                          {d.thought && <div className="replay-dialogue-thought">{d.thought}</div>}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
+                <div className="replay-log-list">
+                  <button
+                    type="button"
+                    ref={stepIdx === 0 ? activeLogRef : null}
+                    className={`replay-log-item ${stepIdx === 0 ? 'active' : ''}`}
+                    onClick={() => {
+                      setPlaying(false);
+                      setStepIdx(0);
+                    }}
+                  >
+                    <span className="replay-log-idx">0</span>
+                    <span className="replay-log-summary">开局初始局面</span>
+                  </button>
+                  {replay.frames.map((frame, i) => {
+                    const frameStep = i + 1;
+                    const isActive = stepIdx === frameStep;
+                    const summary =
+                      frame.kind === 'undo'
+                        ? `${frame.actors[0]?.playerName ?? ''} 悔棋回退`
+                        : frame.kind === 'speech'
+                          ? `${sideLabel(frame.actors[0]?.side ?? 'red', replay.gameId)} ${frame.actors[0]?.playerName ?? ''} 发言：${frame.actors[0]?.taunt ?? ''}`
+                          : frame.actors
+                              .map((a) => `${sideLabel(a.side, replay.gameId)} ${a.playerName}: ${a.action}`)
+                              .join(' / ');
+                    return (
+                      <button
+                        key={frame.seq}
+                        type="button"
+                        ref={isActive ? activeLogRef : null}
+                        className={`replay-log-item ${isActive ? 'active' : ''} ${frame.kind === 'undo' ? 'undo' : ''}`}
+                        onClick={() => {
+                          setPlaying(false);
+                          setStepIdx(frameStep);
+                        }}
+                      >
+                        <span className="replay-log-idx">{frameStep}</span>
+                        <span className="replay-log-summary">{summary}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

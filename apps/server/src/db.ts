@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   ALL_SIDES,
   computeEloDelta,
@@ -95,7 +96,8 @@ export class ParkDatabase {
       CREATE TABLE IF NOT EXISTS match_replays (
         match_id TEXT PRIMARY KEY,
         game_id TEXT NOT NULL,
-        replay_json TEXT NOT NULL,
+        replay_json TEXT NOT NULL DEFAULT '',
+        replay_gzip BLOB,
         finished_at INTEGER NOT NULL
       );
 
@@ -129,6 +131,30 @@ export class ParkDatabase {
     }
     if (!cols.has('winner_sides_json')) {
       this.db.exec("ALTER TABLE matches ADD COLUMN winner_sides_json TEXT NOT NULL DEFAULT '[]';");
+    }
+
+    const replayCols = new Set(
+      (this.db.prepare('PRAGMA table_info(match_replays)').all() as Record<string, unknown>[]).map((c) => String(c.name)),
+    );
+    if (!replayCols.has('replay_gzip')) {
+      this.db.exec('ALTER TABLE match_replays ADD COLUMN replay_gzip BLOB;');
+    }
+    // Compress any legacy uncompressed replay rows so idle archive data stays compact on disk
+    const legacyRows = this.db
+      .prepare("SELECT match_id, replay_json FROM match_replays WHERE replay_gzip IS NULL AND replay_json != ''")
+      .all() as Record<string, unknown>[];
+    if (legacyRows.length > 0) {
+      const updateStmt = this.db.prepare(
+        "UPDATE match_replays SET replay_gzip = ?, replay_json = '' WHERE match_id = ?",
+      );
+      for (const row of legacyRows) {
+        try {
+          const gz = gzipSync(Buffer.from(String(row.replay_json), 'utf8'), { level: 9 });
+          updateStmt.run(gz, String(row.match_id));
+        } catch {
+          // Keep original row untouched if unexpected error occurs
+        }
+      }
     }
   }
 
@@ -588,17 +614,19 @@ export class ParkDatabase {
   }
 
   saveMatchReplay(replay: MatchReplay, maxRetained = 500): void {
-    const payload = JSON.stringify(replay);
+    const rawBuf = Buffer.from(JSON.stringify(replay), 'utf8');
+    const compressed = gzipSync(rawBuf, { level: 9 });
     this.db
       .prepare(
-        `INSERT INTO match_replays (match_id, game_id, replay_json, finished_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO match_replays (match_id, game_id, replay_json, replay_gzip, finished_at)
+         VALUES (?, ?, '', ?, ?)
          ON CONFLICT(match_id) DO UPDATE SET
            game_id = excluded.game_id,
-           replay_json = excluded.replay_json,
+           replay_json = '',
+           replay_gzip = excluded.replay_gzip,
            finished_at = excluded.finished_at`,
       )
-      .run(replay.matchId, replay.gameId, payload, replay.finishedAt);
+      .run(replay.matchId, replay.gameId, compressed, replay.finishedAt);
 
     if (maxRetained > 0) {
       this.db
@@ -614,11 +642,18 @@ export class ParkDatabase {
 
   getMatchReplay(matchId: string): MatchReplay | null {
     const row = this.db
-      .prepare('SELECT replay_json FROM match_replays WHERE match_id = ?')
+      .prepare('SELECT replay_json, replay_gzip FROM match_replays WHERE match_id = ?')
       .get(matchId) as Record<string, unknown> | undefined;
-    if (!row?.replay_json) return null;
+    if (!row) return null;
     try {
-      return JSON.parse(String(row.replay_json)) as MatchReplay;
+      if (row.replay_gzip instanceof Uint8Array && row.replay_gzip.byteLength > 0) {
+        const jsonStr = gunzipSync(Buffer.from(row.replay_gzip)).toString('utf8');
+        return JSON.parse(jsonStr) as MatchReplay;
+      }
+      if (typeof row.replay_json === 'string' && row.replay_json.length > 0) {
+        return JSON.parse(row.replay_json) as MatchReplay;
+      }
+      return null;
     } catch {
       return null;
     }

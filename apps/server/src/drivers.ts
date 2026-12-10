@@ -136,7 +136,7 @@ export class BotDriver implements AgentDriver {
     return {
       rawAction: String(decision.action),
       thought: sanitizePublicText(decision.thought, 90),
-      taunt: sanitizePublicText(decision.taunt, 160),
+      taunt: sanitizePublicText(decision.taunt, 240),
       tokens: simulatedTokens,
       latencyMs: Date.now() - start,
     };
@@ -341,7 +341,7 @@ export class ByokDriver implements AgentDriver {
       return {
         rawAction,
         thought: sanitizePublicText(thought, 90),
-        taunt: sanitizePublicText(taunt, 160),
+        taunt: sanitizePublicText(taunt, 240),
         tokens: totalTokens || Math.max(80, Math.round((prompt.length + content.length) / 3)),
         latencyMs: Date.now() - start,
         error: !rawAction ? '空输出(思考链超长)' : undefined,
@@ -669,7 +669,7 @@ export class WsAgentDriver implements AgentDriver {
     resolve({
       rawAction: String(payload?.action ?? ''),
       thought: sanitizePublicText(payload?.thought, 90),
-      taunt: sanitizePublicText(payload?.taunt, 160),
+      taunt: sanitizePublicText(payload?.taunt, 240),
       tokens: this.driverType === 'human' ? 0 : tokens || 120,
       latencyMs: Date.now() - this.pendingStart,
     });
@@ -981,7 +981,7 @@ export class HttpPollAgentDriver implements AgentDriver {
     resolve({
       rawAction: String(payload.action ?? ''),
       thought: sanitizePublicText(payload.thought, 90),
-      taunt: sanitizePublicText(payload.taunt, 160),
+      taunt: sanitizePublicText(payload.taunt, 240),
       tokens: tokens || 120,
       latencyMs: Date.now() - this.pendingTurnStart,
     });

@@ -272,7 +272,7 @@ export interface ReplayFrameEntry {
   seq: number;
   /** Resulting turn number after this frame */
   turn: number;
-  kind: 'step' | 'undo';
+  kind: 'step' | 'undo' | 'speech';
   /** Action map fed directly into plugin.step(prevState, actions, meta) */
   actions?: Partial<Record<Side, string>>;
   actors: ReplayActionActor[];

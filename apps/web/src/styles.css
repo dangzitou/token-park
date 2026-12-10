@@ -2814,6 +2814,113 @@ canvas {
   flex: 1;
 }
 
+.replay-log-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.replay-log-tab {
+  padding: 2px 7px;
+  border: 1.5px solid var(--ink);
+  background: var(--cream);
+  color: var(--ink-soft);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.replay-log-tab.active {
+  background: #243628;
+  color: #ffe688;
+}
+
+.replay-dialogue-list {
+  max-height: 280px;
+}
+
+.replay-dialogue-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 7px;
+  background: var(--cream);
+  border: 1.5px solid rgba(36, 54, 40, 0.35);
+  border-left-width: 4px;
+  font-family: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.replay-dialogue-item.side-red {
+  border-left-color: var(--red);
+}
+
+.replay-dialogue-item.side-blue {
+  border-left-color: var(--blue);
+}
+
+.replay-dialogue-item.side-green {
+  border-left-color: #b88b1e;
+}
+
+.replay-dialogue-item.side-yellow {
+  border-left-color: #c88b1e;
+}
+
+.replay-dialogue-item.side-purple {
+  border-left-color: #7c4db8;
+}
+
+.replay-dialogue-item.side-orange {
+  border-left-color: #d1682a;
+}
+
+.replay-dialogue-item:hover {
+  border-color: var(--ink);
+  background: #fff9e2;
+}
+
+.replay-dialogue-item.active {
+  background: #fff1ba;
+  border-color: var(--ink);
+}
+
+.replay-dialogue-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.replay-dialogue-speaker {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replay-dialogue-text {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.replay-dialogue-thought {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ink-soft);
+  word-break: break-word;
+}
+
 /* ==========================================================================
    Mobile & Tablet Responsive Adaptation (Desktop > 1024px untouched)
    ========================================================================== */
