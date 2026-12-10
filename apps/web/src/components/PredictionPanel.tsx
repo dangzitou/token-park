@@ -420,13 +420,19 @@ export const PredictionPanel: React.FC<Props> = ({
               </span>
               {summary.status === 'open' ? (
                 summary.earlyBird ? (
-                  <span className="pred-status-pill early">
+                  <span className="pred-status-pill early" title={`开局前 ${summary.maxBetTurn} 步内可押注`}>
                     <IconFlame size={11} />
-                    <span>早鸟 +{summary.earlyBirdBonusPct}%</span>
+                    <span>早鸟 +{summary.earlyBirdBonusPct}% · 剩{summary.remainingBetTurns}步</span>
                   </span>
                 ) : (
-                  <span className="pred-status-pill open">押注中</span>
+                  <span className="pred-status-pill open" title={`开局前 ${summary.maxBetTurn} 步内可押注`}>
+                    剩 {summary.remainingBetTurns} 步封盘
+                  </span>
                 )
+              ) : summary.status === 'closed' ? (
+                <span className="pred-status-pill closed" title={`超过开局前 ${summary.maxBetTurn} 步已自动封盘`}>
+                  已封盘
+                </span>
               ) : summary.status === 'settled' ? (
                 <span className="pred-status-pill settled">已开奖</span>
               ) : (
@@ -435,8 +441,14 @@ export const PredictionPanel: React.FC<Props> = ({
             </div>
 
             <div className="pred-pool-meta">
-              <span>总奖池 {summary.totalPool} 币</span>
-              <span>{summary.totalBettors} 人押注</span>
+              <span>总奖池 {summary.totalPool} 币 · {summary.totalBettors} 人</span>
+              <span>
+                {summary.status === 'open'
+                  ? `限前 ${summary.maxBetTurn} 步押注`
+                  : summary.status === 'closed'
+                    ? `第 ${summary.turn} 步 · 已封盘`
+                    : `限前 ${summary.maxBetTurn} 步押注`}
+              </span>
             </div>
 
             {summary.status === 'locked' ? (
@@ -548,6 +560,13 @@ export const PredictionPanel: React.FC<Props> = ({
                         押 {selectedOption?.label ?? ''}（{chipAmount} → 赢 {estPayout} 币）
                       </span>
                     </button>
+                  </div>
+                ) : summary.status === 'closed' ? (
+                  <div className="pred-closed-notice">
+                    <IconLock size={12} />
+                    <span>
+                      本局已超过开局前 {summary.maxBetTurn} 步押注窗口（当前第 {summary.turn} 步），为防尾盘偷鸡已封盘，下局开赛请早点下手！
+                    </span>
                   </div>
                 ) : null}
               </>

@@ -4406,6 +4406,23 @@ canvas {
   color: var(--ink-soft);
 }
 
+.pred-status-pill.closed {
+  background: #474d44;
+  color: #f4f1df;
+}
+
+.pred-closed-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 6px 8px;
+  background: #ece9d8;
+  border: 1.5px dashed rgba(36, 54, 40, 0.5);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #3f4f42;
+}
+
 .pred-pool-meta {
   display: flex;
   align-items: center;

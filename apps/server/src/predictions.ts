@@ -10,8 +10,36 @@ import {
 import type { ParkDatabase } from './db.js';
 
 const SEED_POOL_PER_OPTION = 200;
-const EARLY_BIRD_MAX_TURN = 6;
 const EARLY_BIRD_BONUS_PCT = 15;
+
+/**
+ * Per-game opening betting window (anti-snipe fairness cutoff).
+ * Once `snapshot.turn > maxBetTurn`, betting automatically closes (`status = 'closed'`)
+ * so spectators cannot wait until a match is nearly decided to place free-money bets.
+ */
+export function getBetWindowForArena(snapshot: Pick<ArenaSnapshot, 'gameId' | 'tableSize'>): {
+  maxBetTurn: number;
+  earlyBirdMaxTurn: number;
+} {
+  switch (snapshot.gameId) {
+    case 'gomoku':
+      return { maxBetTurn: 10, earlyBirdMaxTurn: 4 };
+    case 'xiangqi':
+      return { maxBetTurn: 16, earlyBirdMaxTurn: 6 };
+    case 'kof':
+      return { maxBetTurn: 4, earlyBirdMaxTurn: 2 };
+    case 'tank':
+      return { maxBetTurn: 5, earlyBirdMaxTurn: 2 };
+    case 'doudizhu':
+      return { maxBetTurn: 8, earlyBirdMaxTurn: 4 };
+    case 'werewolf': {
+      const tableSize = Math.max(6, snapshot.tableSize ?? 6);
+      return { maxBetTurn: tableSize + 4, earlyBirdMaxTurn: 4 };
+    }
+    default:
+      return { maxBetTurn: 10, earlyBirdMaxTurn: 4 };
+  }
+}
 
 const SIDE_CN: Record<Side, string> = {
   red: '红方',
@@ -197,15 +225,19 @@ export function buildMatchPredictionSummary(
 ): MatchPredictionSummary {
   const specs = buildOptionSpecs(snapshot);
   const poolMap = snapshot.matchId ? db.getMatchPredictionPool(snapshot.matchId) : new Map();
+  const { maxBetTurn, earlyBirdMaxTurn } = getBetWindowForArena(snapshot);
 
   const status: MatchPredictionSummary['status'] =
     snapshot.phase === 'playing' && snapshot.matchId
-      ? 'open'
+      ? snapshot.turn <= maxBetTurn
+        ? 'open'
+        : 'closed'
       : snapshot.phase === 'settling' && snapshot.matchId
         ? 'settled'
         : 'locked';
 
-  const earlyBird = status === 'open' && snapshot.turn <= EARLY_BIRD_MAX_TURN;
+  const remainingBetTurns = status === 'open' ? Math.max(0, maxBetTurn - snapshot.turn + 1) : 0;
+  const earlyBird = status === 'open' && snapshot.turn <= earlyBirdMaxTurn;
   const earlyBirdBonusPct = earlyBird ? EARLY_BIRD_BONUS_PCT : 0;
 
   let totalPool = 0;
@@ -242,6 +274,8 @@ export function buildMatchPredictionSummary(
     matchId: snapshot.matchId,
     status,
     turn: snapshot.turn,
+    maxBetTurn,
+    remainingBetTurns,
     earlyBird,
     earlyBirdBonusPct,
     totalPool,

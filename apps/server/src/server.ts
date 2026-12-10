@@ -39,7 +39,7 @@ import { ByokDriver, HttpPollAgentDriver, WsAgentDriver } from './drivers.js';
 import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
 import { BenchSocketRateLimiter } from './bench.js';
 import { registerMcpRoutes } from './mcp.js';
-import { buildMatchPredictionSummary, resolvePredictionOutcome } from './predictions.js';
+import { buildMatchPredictionSummary, getBetWindowForArena, resolvePredictionOutcome } from './predictions.js';
 import { AgentVerificationStore } from './verify.js';
 
 export interface CreateParkServerOptions {
@@ -195,8 +195,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   function broadcastPredictionSummary(snapshot: ArenaSnapshot, force = false): void {
     const board = (snapshot.boardState ?? {}) as { landlord?: string | null };
-    const earlyFlag = snapshot.phase === 'playing' && snapshot.turn <= 6 ? '1' : '0';
-    const key = `${snapshot.matchId}|${snapshot.phase}|${earlyFlag}|${board.landlord ?? ''}`;
+    const { maxBetTurn } = getBetWindowForArena(snapshot);
+    const turnBucket =
+      snapshot.phase === 'playing'
+        ? snapshot.turn <= maxBetTurn
+          ? `open:${snapshot.turn}`
+          : 'closed'
+        : snapshot.phase;
+    const key = `${snapshot.matchId}|${snapshot.phase}|${turnBucket}|${board.landlord ?? ''}`;
     const prevKey = lastPredictionKeyByGame.get(snapshot.gameId);
     if (!force && prevKey === key) return;
     lastPredictionKeyByGame.set(snapshot.gameId, key);
@@ -1197,6 +1203,13 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     }
 
     const summary = buildMatchPredictionSummary(snap, db);
+    if (summary.status !== 'open') {
+      return reply.code(400).send({
+        ok: false,
+        code: 'BETTING_CLOSED',
+        error: `本局已超过开局前 ${summary.maxBetTurn} 步押注窗口（当前第 ${summary.turn} 步），为保证公平已自动封盘，请等待下局开赛！`,
+      });
+    }
     const pick = String(req.body?.pick ?? '').trim();
     const chosen = summary.options.find((o) => o.pick === pick);
     if (!chosen) {

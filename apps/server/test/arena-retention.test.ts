@@ -16,6 +16,7 @@ import {
   type TurnRequestPayload,
 } from '@token-park/shared';
 import { createParkServer, type ParkServerInstance } from '../src/server.js';
+import { buildMatchPredictionSummary, getBetWindowForArena } from '../src/predictions.js';
 
 function waitForEvent<T>(socket: Socket, event: string, timeoutMs = 20_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -511,5 +512,32 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     expect(logged.profile.token).toBe(guestA.profile.token);
     expect(logged.profile.coins).toBe(1200);
     expect(logged.profile.isRegistered).toBe(true);
+  });
+
+  it('auto-closes betting after each game opening turn cutoff to prevent late-game sniping', () => {
+    expect(getBetWindowForArena({ gameId: 'gomoku' }).maxBetTurn).toBe(10);
+    expect(getBetWindowForArena({ gameId: 'xiangqi' }).maxBetTurn).toBe(16);
+    expect(getBetWindowForArena({ gameId: 'kof' }).maxBetTurn).toBe(4);
+    expect(getBetWindowForArena({ gameId: 'tank' }).maxBetTurn).toBe(5);
+    expect(getBetWindowForArena({ gameId: 'doudizhu' }).maxBetTurn).toBe(8);
+    expect(getBetWindowForArena({ gameId: 'werewolf', tableSize: 6 }).maxBetTurn).toBe(10);
+    expect(getBetWindowForArena({ gameId: 'werewolf', tableSize: 9 }).maxBetTurn).toBe(13);
+
+    const baseSnap = server.arenas.get('xiangqi')!.getSnapshot();
+    const openAt16 = buildMatchPredictionSummary(
+      { ...baseSnap, phase: 'playing', matchId: 'm_xq_cutoff', turn: 16 },
+      server.db,
+    );
+    expect(openAt16.status).toBe('open');
+    expect(openAt16.remainingBetTurns).toBe(1);
+    expect(openAt16.earlyBird).toBe(false);
+
+    const closedAt17 = buildMatchPredictionSummary(
+      { ...baseSnap, phase: 'playing', matchId: 'm_xq_cutoff', turn: 17 },
+      server.db,
+    );
+    expect(closedAt17.status).toBe('closed');
+    expect(closedAt17.remainingBetTurns).toBe(0);
+    expect(closedAt17.earlyBird).toBe(false);
   });
 });

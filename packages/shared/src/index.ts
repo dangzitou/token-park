@@ -441,8 +441,10 @@ export interface PredictionOption {
 export interface MatchPredictionSummary {
   gameId: string;
   matchId: string;
-  status: 'open' | 'locked' | 'settled';
+  status: 'open' | 'closed' | 'locked' | 'settled';
   turn: number;
+  maxBetTurn: number;
+  remainingBetTurns: number;
   earlyBird: boolean;
   earlyBirdBonusPct: number;
   totalPool: number;
