@@ -1224,7 +1224,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className={`park-body view-${view} ${view === 'leaderboard' && leaderboardSubTab === 'models' ? 'model-view' : ''}`}>
+      <main className={`park-body view-${view}`}>
         {/* Left Sidebar: Arenas or Active Arena Queue */}
         <aside className={`px-panel park-left ${!isArenaView ? 'hide-on-mobile' : ''}`}>
           {view === 'lobby' || view === 'leaderboard' || view === 'history' ? (

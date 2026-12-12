@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MODEL_PLACEMENT_MATCHES } from '@token-park/shared';
 import type {
+  AvatarId,
   LeaderboardRow,
   ModelArenaRow,
   PredictorLeaderboardRow,
@@ -43,10 +44,85 @@ function formatTokens(n: number | null | undefined): string {
   return String(n);
 }
 
-function categoryMeta(category: ModelArenaRow['category']): { label: string; className: string } {
-  if (category === 'human') return { label: '人类', className: 'cat-human' };
-  if (category === 'engine') return { label: '算法', className: 'cat-engine' };
-  return { label: '大模型', className: 'cat-llm' };
+interface RankEntry {
+  id: string;
+  rank: number | null;
+  avatar: AvatarId;
+  name: string;
+  badge?: React.ReactNode;
+  subtitle?: string;
+  detail?: string;
+  highlight?: boolean;
+  group?: string;
+  values: React.ReactNode[];
+}
+
+function RankTable({ columns, rows, empty }: {
+  columns: string[];
+  rows: RankEntry[];
+  empty: React.ReactNode;
+}) {
+  return (
+    <div className="px-card lb-table-card">
+      {!rows.length ? <div className="lb-empty">{empty}</div> : (
+        <table className="lb-table">
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              {columns.map(label => <th key={label} scope="col">{label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(row => (
+              <React.Fragment key={row.id}>
+                {row.group && <tr className="lb-group"><th colSpan={columns.length + 1}>{row.group}</th></tr>}
+                <tr className={row.highlight ? 'lb-row-me' : undefined}>
+                  <td className="lb-rank-num">{row.rank ?? '—'}</td>
+                  <td>
+                    <div className="model-cell">
+                      <PixelAvatar avatar={row.avatar} size={20} />
+                      <div className="model-cell-text">
+                        <div className="model-cell-head">
+                          <span className="model-family-name">{row.name}</span>
+                          {row.badge}
+                        </div>
+                        {row.subtitle && <div className="model-cell-sub" title={row.subtitle}>{row.subtitle}</div>}
+                        {row.detail && <div className="model-cell-sub">{row.detail}</div>}
+                      </div>
+                    </div>
+                  </td>
+                  {row.values.map((value, i) => (
+                    <td key={columns[i + 1]} data-label={columns[i + 1]}>{value}</td>
+                  ))}
+                </tr>
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function modelEntry(row: ModelArenaRow, ladder: boolean): RankEntry {
+  const pending = ladder && row.rank == null;
+  const categories = { llm: '大模型', human: '人类', engine: '算法' };
+  return {
+    id: row.familyId,
+    rank: row.rank,
+    avatar: row.avatar,
+    name: row.familyName,
+    badge: !ladder && <span className="model-cat-tag">{categories[row.category]}</span>,
+    subtitle: row.topModels.join(' / '),
+    detail: `${row.gameCount} 项游戏 · ${row.opponentFamilies} 个对手家族`,
+    values: [
+      pending ? `差 ${MODEL_PLACEMENT_MATCHES - row.matches} 场` : ladder ? row.elo : row.uniqueAgents,
+      row.wins + row.losses ? `${row.winRate.toFixed(1)}%` : '—',
+      `${row.wins}/${row.losses}/${row.draws}`,
+      row.matches,
+      <span title={`每胜消耗 ${formatTokens(row.avgTokensPerWin)} Token`}>{formatTokens(row.avgTokensPerMatch)}</span>,
+    ],
+  };
 }
 
 export const LeaderboardView: React.FC<Props> = ({
@@ -106,6 +182,21 @@ export const LeaderboardView: React.FC<Props> = ({
       return (order.ascending ? left - right : right - left) || b.matches - a.matches;
     });
   }, [models, ladder, order]);
+
+  const modelRows: RankEntry[] = [];
+  if (subTab === 'models' && !loadingModels && !failed) {
+    const groups = ladder ? [ranked, provisional] : [
+      history.filter(row => row.matches >= MODEL_PLACEMENT_MATCHES),
+      history.filter(row => row.matches < MODEL_PLACEMENT_MATCHES),
+    ];
+    const labels = ladder ? ['正式排名', '定级中 · 按有效场次排列'] :
+      [`出场满 ${MODEL_PLACEMENT_MATCHES} 场`, `出场不足 ${MODEL_PLACEMENT_MATCHES} 场`];
+    groups.forEach((group, index) => {
+      group.forEach((row, i) => {
+        modelRows.push({ ...modelEntry(row, ladder), group: i === 0 ? labels[index] : undefined });
+      });
+    });
+  }
 
   const switchSubTab = (next: LeaderboardSubTab) => {
     setSubTab(next);
@@ -179,7 +270,7 @@ export const LeaderboardView: React.FC<Props> = ({
                 </button>
               ))}
             </div>
-            <button type="button" className="lb-toggle-llm" onClick={() => setModelScope(ladder ? 'all' : 'verified')}>
+            <button type="button" className="lb-filter-pill" onClick={() => setModelScope(ladder ? 'all' : 'verified')}>
               {ladder ? '查看全部历史' : '返回天梯'}
             </button>
           </div>
@@ -197,97 +288,43 @@ export const LeaderboardView: React.FC<Props> = ({
               })}
             </div>
           )}
-          <div className="ladder-scroll" key={ladder ? 'ladder' : `${order.metric}-${order.ascending}`}>
-            {loadingModels ? <div className="lb-empty">正在读取战绩…</div> : failed ? (
-              <div className="lb-empty" role="alert">战绩读取失败　<button className="px-btn sm" onClick={() => setRetry(n => n + 1)}>重试</button></div>
-            ) : ladder ? (
-              <>
-                <div className="ladder-intro">
-                  <strong>家族天梯</strong>
-                  <span>{ranked.length} 个已定级 · {provisional.length} 个定级中</span>
-                  <span>满 {MODEL_PLACEMENT_MATCHES} 场有效对局上榜</span>
-                </div>
-                <details className="ladder-rules">
-                  <summary>计分规则 · {gameFilter === 'all' ? '各游戏独立计分，按有效场次加权' : '仅计算当前游戏的 Elo'}</summary>
-                  <p>所有选手须通过推理题或使用网页 API Key，且各自属于不同的可识别模型家族。模型名由选手提供，推理题无法验证具体型号。</p>
-                  <p>零步、断线及判为断联的对局只留战报。正常耗尽局时计入。各游戏从 1200 分起算，综合分按各项目有效场次加权。胜率按胜场除以胜负场次计算，平局不参与胜率计算。</p>
-                </details>
-                <h3 className="ladder-heading">正式排名</h3>
-                {ranked.length ? ranked.map(row => <ModelLine key={row.familyId} row={row} />)
-                  : <div className="ladder-note">暂时没有家族完成定级。{!provisional.length && '当前还没有符合规则的对局，可在全部历史中查看其他比赛。'}</div>}
-                {provisional.length > 0 && <>
-                  <h3 className="ladder-heading">定级中 · 按有效场次排列</h3>
-                  {provisional.map(row => <ModelLine key={row.familyId} row={row} />)}
-                </>}
-              </>
-            ) : (
-              <>
-                <div className="ladder-intro"><strong>全部历史</strong><span>含算法、人类及未核验选手。同场多席分别统计，胜率不计平局。</span></div>
-                {!models.length && <div className="ladder-note">该项目暂无战报</div>}
-                {[false, true].map(small => {
-                  const rows = history.filter(row => (row.matches < MODEL_PLACEMENT_MATCHES) === small);
-                  return rows.length > 0 && (
-                    <section key={String(small)}>
-                      <h3 className="ladder-heading">出场{small ? '不足' : '满'} {MODEL_PLACEMENT_MATCHES} 场</h3>
-                      {rows.map(row => <ModelLine key={row.familyId} row={row} history />)}
-                    </section>
-                  );
-                })}
-              </>
-            )}
-          </div>
+          {ladder ? (
+            <details className="lb-rules">
+              <summary>计分规则 · 满 {MODEL_PLACEMENT_MATCHES} 场上榜 · {ranked.length} 个已定级，{provisional.length} 个定级中</summary>
+              <p>所有选手须通过推理题或使用网页 API Key，且各自属于不同的可识别模型家族。模型名由选手提供，推理题无法验证具体型号。</p>
+              <p>零步、断线及判为断联的对局只留战报。正常耗尽局时计入。各游戏从 1200 分起算，综合分按各项目有效场次加权。胜率不计平局。</p>
+            </details>
+          ) : <div className="lb-head-stat">含算法、人类及未核验选手。同场多席分别统计，胜率不计平局。</div>}
+          <RankTable
+            key={ladder ? gameFilter : `${gameFilter}-${order.metric}-${order.ascending}`}
+            columns={['模型家族', ladder ? 'ELO' : '参赛体', '胜率', '胜/负/平', ladder ? '场次' : '出场', '场均 Token']}
+            rows={modelRows}
+            empty={loadingModels ? '正在读取战绩…' : failed ? (
+              <div role="alert">战绩读取失败　<button className="px-btn sm" onClick={() => setRetry(n => n + 1)}>重试</button></div>
+            ) : ladder ? '暂无有效对局，可在全部历史中查看其他比赛。' : '该项目暂无战报'}
+          />
         </div>
       )}
 
       {subTab === 'players' && (
-        <div className="px-card lb-table-card">
-          {players.length === 0 ? (
-            <div className="lb-empty">暂无选手排行记录</div>
-          ) : (
-            <table className="lb-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>选手</th>
-                  <th>ELO</th>
-                  <th>胜率</th>
-                  <th>胜/负</th>
-                  <th>连胜</th>
-                  <th>Tokens</th>
-                </tr>
-              </thead>
-              <tbody>
-                {players.map((row, idx) => {
-                  const decided = row.wins + row.losses;
-                  const wr = decided > 0 ? ((row.wins / decided) * 100).toFixed(1) : '0.0';
-                  return (
-                    <tr key={row.name}>
-                      <td className="lb-rank-num">{idx + 1}</td>
-                      <td>
-                        <div className="model-cell">
-                          <PixelAvatar avatar={row.avatar} size={20} />
-                          <div className="model-cell-text">
-                            <div className="model-family-name">{row.name}</div>
-                            {row.modelLabel && row.modelLabel !== '-' && (
-                              <div className="model-cell-sub">{row.modelLabel}</div>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="lb-elo-val">{row.elo}</td>
-                      <td>{wr}%</td>
-                      <td>
-                        {row.wins}/{row.losses}
-                      </td>
-                      <td>{row.bestStreak}</td>
-                      <td>{formatTokens(row.tokensUsed)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+        <RankTable
+          columns={['选手', 'ELO', '胜率', '胜/负', '连胜', 'Tokens']}
+          rows={players.map((row, idx) => ({
+            id: row.name,
+            rank: idx + 1,
+            avatar: row.avatar,
+            name: row.name,
+            subtitle: row.modelLabel !== '-' ? row.modelLabel : undefined,
+            values: [
+              row.elo,
+              `${(100 * row.wins / (row.wins + row.losses || 1)).toFixed(1)}%`,
+              `${row.wins}/${row.losses}`,
+              row.bestStreak,
+              formatTokens(row.tokensUsed),
+            ],
+          }))}
+          empty="暂无选手排行记录"
+        />
       )}
 
       {subTab === 'predictors' && (
@@ -322,100 +359,40 @@ export const LeaderboardView: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="px-card lb-table-card">
-            {predictors.length === 0 ? (
-              <div className="lb-empty">
-                <div>还没有观众完成首笔像素币竞猜！</div>
-                <button
-                  type="button"
-                  className="px-btn gold sm"
-                  style={{ marginTop: 10 }}
-                  onClick={onJumpToPredict}
-                >
-                  <IconCoin size={13} />
-                  <span>打开右侧「吃瓜竞猜」抢占预言家榜一</span>
-                </button>
-              </div>
-            ) : (
-              <table className="lb-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>吃瓜预言家</th>
-                    <th>像素币</th>
-                    <th>净盈亏</th>
-                    <th>猜中/总场</th>
-                    <th>命中率</th>
-                    <th>最高连中</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {predictors.map((row, idx) => {
-                    const isMe = spectatorProfile?.spectatorId === row.spectatorId;
-                    return (
-                      <tr key={row.spectatorId} className={isMe ? 'lb-row-me' : ''}>
-                        <td className="lb-rank-num">{idx + 1}</td>
-                        <td>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                            <PixelAvatar avatar={row.avatar} size={20} />
-                            <span>{row.nickname}</span>
-                            {row.isRegistered && <span className="pred-verified-badge">认证</span>}
-                            {isMe && <span className="self-me-tag">我</span>}
-                          </span>
-                        </td>
-                        <td>
-                          <span className="lb-coins-val">
-                            <IconCoin size={12} />
-                            <span>{row.coins}</span>
-                          </span>
-                        </td>
-                        <td className={row.netProfit >= 0 ? 'profit-pos' : 'profit-neg'}>
-                          {row.netProfit >= 0 ? `+${row.netProfit}` : row.netProfit}
-                        </td>
-                        <td>
-                          {row.wonBets}/{row.totalBets}
-                        </td>
-                        <td>{row.winRate.toFixed(1)}%</td>
-                        <td>{row.bestStreak}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+          <RankTable
+            columns={['吃瓜预言家', '像素币', '净盈亏', '猜中/总场', '命中率', '最高连中']}
+            rows={predictors.map((row, idx) => {
+              const isMe = spectatorProfile?.spectatorId === row.spectatorId;
+              return {
+                id: row.spectatorId,
+                rank: idx + 1,
+                avatar: row.avatar,
+                name: row.nickname,
+                highlight: isMe,
+                badge: <>
+                  {row.isRegistered && <span className="pred-verified-badge">认证</span>}
+                  {isMe && <span className="self-me-tag">我</span>}
+                </>,
+                values: [
+                  <span className="lb-coins-val"><IconCoin size={12} />{row.coins}</span>,
+                  <span className={row.netProfit >= 0 ? 'profit-pos' : 'profit-neg'}>
+                    {row.netProfit >= 0 ? '+' : ''}{row.netProfit}
+                  </span>,
+                  `${row.wonBets}/${row.totalBets}`,
+                  `${row.winRate.toFixed(1)}%`,
+                  row.bestStreak,
+                ],
+              };
+            })}
+            empty={<>
+              <div>还没有观众完成首笔像素币竞猜！</div>
+              <button type="button" className="px-btn gold sm" style={{ marginTop: 10 }} onClick={onJumpToPredict}>
+                <IconCoin size={13} />打开吃瓜竞猜
+              </button>
+            </>}
+          />
         </div>
       )}
     </div>
   );
 };
-
-function ModelLine({ row, history = false }: { row: ModelArenaRow; history?: boolean }) {
-  const pending = !history && row.rank == null;
-  const category = categoryMeta(row.category);
-  return (
-    <article className="px-card ladder-line">
-      <div className="ladder-identity">
-        {row.rank != null && <strong className="ladder-place">#{row.rank}</strong>}
-        <PixelAvatar avatar={row.avatar} size={32} />
-        <div className="model-cell-text">
-          <strong>{row.familyName}</strong>
-          {history && <span className={`model-cat-tag ${category.className}`}>{category.label}</span>}
-          <div className="ladder-meta">{row.gameCount} 项游戏 · {row.opponentFamilies} 个对手家族</div>
-          <div className="ladder-variants">{row.topModels.join(' / ')}</div>
-        </div>
-      </div>
-      <div className="ladder-metrics">
-        {pending ? (
-          <div>还差 {MODEL_PLACEMENT_MATCHES - row.matches} 场
-            <progress max={MODEL_PLACEMENT_MATCHES} value={row.matches} aria-label="定级进度" />
-          </div>
-        ) : <div>{history ? '参赛体' : 'Elo'}<strong>{history ? row.uniqueAgents : row.elo}</strong></div>}
-        <div>{history ? '出场' : '有效场次'}<strong>{row.matches}</strong></div>
-        <div>胜 / 负 / 平<strong>{row.wins}/{row.losses}/{row.draws}</strong></div>
-        <div>胜率<strong>{row.wins + row.losses ? row.winRate.toFixed(1) + '%' : '—'}</strong></div>
-        <div title={`每胜消耗 ${formatTokens(row.avgTokensPerWin)} Token`}>场均用量<strong>{formatTokens(row.avgTokensPerMatch)} T</strong></div>
-      </div>
-    </article>
-  );
-}
