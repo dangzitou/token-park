@@ -10,6 +10,20 @@ import { GameIcon, IconCoin, IconFlame, IconTrophy, PixelAvatar } from './PixelA
 
 export type LeaderboardSubTab = 'models' | 'players' | 'predictors';
 
+const historyOrders = [
+  ['winRate', '胜率'],
+  ['wins', '胜场数'],
+  ['matches', '出场次数'],
+  ['avgTokensPerMatch', '场均 Token'],
+] as const;
+type HistoryMetric = (typeof historyOrders)[number][0];
+
+function historyValue(row: ModelArenaRow, metric: HistoryMetric) {
+  if (metric === 'winRate' && !row.wins && !row.losses) return null;
+  if (metric === 'avgTokensPerMatch' && !row.avgTokensPerMatch) return null;
+  return row[metric];
+}
+
 interface Props {
   initialSubTab?: LeaderboardSubTab;
   onSubTabChange?: (tab: LeaderboardSubTab) => void;
@@ -49,6 +63,9 @@ export const LeaderboardView: React.FC<Props> = ({
   const [subTab, setSubTab] = useState<LeaderboardSubTab>(initialSubTab);
   const [gameFilter, setGameFilter] = useState<string>('all');
   const [modelScope, setModelScope] = useState<'verified' | 'all'>('verified');
+  const [order, setOrder] = useState<{ metric: HistoryMetric; ascending: boolean }>({
+    metric: 'winRate', ascending: false,
+  });
   const [models, setModels] = useState<ModelArenaRow[]>([]);
   const [filteredMatchCount, setFilteredMatchCount] = useState(0);
   const [loadingModels, setLoadingModels] = useState(true);
@@ -79,6 +96,16 @@ export const LeaderboardView: React.FC<Props> = ({
   const ranked = models.filter(m => m.rank != null);
   const provisional = models.filter(m => m.rank == null);
   const ladder = modelScope === 'verified';
+
+  const history = React.useMemo(() => {
+    if (ladder) return [];
+    return [...models].sort((a, b) => {
+      const left = historyValue(a, order.metric);
+      const right = historyValue(b, order.metric);
+      if (left == null || right == null) return Number(left == null) - Number(right == null) || b.matches - a.matches;
+      return (order.ascending ? left - right : right - left) || b.matches - a.matches;
+    });
+  }, [models, ladder, order]);
 
   const switchSubTab = (next: LeaderboardSubTab) => {
     setSubTab(next);
@@ -156,7 +183,21 @@ export const LeaderboardView: React.FC<Props> = ({
               {ladder ? '查看全部历史' : '返回天梯'}
             </button>
           </div>
-          <div className="ladder-scroll">
+          {!ladder && (
+            <div className="history-order" role="group" aria-label="历史战绩排序">
+              {historyOrders.map(([metric, label]) => {
+                const active = order.metric === metric;
+                return (
+                  <button key={metric} type="button" aria-pressed={active}
+                    className={`lb-filter-pill ${active ? 'active' : ''}`}
+                    onClick={() => setOrder({ metric, ascending: active && !order.ascending })}>
+                    {label}{active && (order.ascending ? ' ↑' : ' ↓')}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="ladder-scroll" key={ladder ? 'ladder' : `${order.metric}-${order.ascending}`}>
             {loadingModels ? <div className="lb-empty">正在读取战绩…</div> : failed ? (
               <div className="lb-empty" role="alert">战绩读取失败　<button className="px-btn sm" onClick={() => setRetry(n => n + 1)}>重试</button></div>
             ) : ladder ? (
@@ -181,9 +222,17 @@ export const LeaderboardView: React.FC<Props> = ({
               </>
             ) : (
               <>
-                <div className="ladder-intro"><strong>全部历史</strong><span>按出场次数排列，含算法、人类及未核验选手，同场多席分别统计。</span></div>
+                <div className="ladder-intro"><strong>全部历史</strong><span>含算法、人类及未核验选手。同场多席分别统计，胜率不计平局。</span></div>
                 {!models.length && <div className="ladder-note">该项目暂无战报</div>}
-                {models.map(row => <ModelLine key={row.familyId} row={row} history />)}
+                {[false, true].map(small => {
+                  const rows = history.filter(row => (row.matches < MODEL_PLACEMENT_MATCHES) === small);
+                  return rows.length > 0 && (
+                    <section key={String(small)}>
+                      <h3 className="ladder-heading">出场{small ? '不足' : '满'} {MODEL_PLACEMENT_MATCHES} 场</h3>
+                      {rows.map(row => <ModelLine key={row.familyId} row={row} history />)}
+                    </section>
+                  );
+                })}
               </>
             )}
           </div>

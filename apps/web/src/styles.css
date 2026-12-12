@@ -4942,3 +4942,9 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   .lobby-footer .px-btn { font-size: 11px; padding-inline: 1px; }
   .entry-options .px-btn { font-size: 12px; }
 }
+
+.history-order { display: flex; flex-wrap: wrap; gap: 5px; }
+.history-order .lb-filter-pill { justify-content: center; min-height: 32px; }
+@media (max-width: 540px) {
+  .history-order { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
