@@ -1,3 +1,4 @@
+import { useModelDiscovery } from './useModelDiscovery';
 import { ParkSelect } from './ParkSelect';
 import React, { useState } from 'react';
 import { AVATAR_IDS, type ArenaSnapshot, type AvatarId } from '@token-park/shared';
@@ -24,8 +25,15 @@ interface Props {
   onJoinHuman?: (input: { gameId: string; name: string; avatar: AvatarId }) => Promise<{ ok: boolean; error?: string }>;
 }
 
-const PRESETS: { id: string; label: string; baseUrl: string; model: string; avatar: AvatarId }[] = [
+interface Provider { id: string; label: string; baseUrl: string; model: string; avatar: AvatarId }
+const CUSTOM_PROVIDER: Provider = { id: 'custom', label: '自定义 · OpenAI 兼容', baseUrl: '', model: '', avatar: 'star' };
+const PRESETS: Provider[] = [
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-pro', avatar: 'whale' },
+  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: '', avatar: 'bot' },
+  { id: 'claude', label: 'Claude · Anthropic', baseUrl: 'https://api.anthropic.com/v1', model: '', avatar: 'fox' },
+  { id: 'kimi', label: 'Kimi · 月之暗面', baseUrl: 'https://api.moonshot.cn/v1', model: '', avatar: 'slime' },
+  { id: 'step', label: '阶跃星辰 · StepFun', baseUrl: 'https://api.stepfun.com/v1', model: '', avatar: 'wizard' },
+  CUSTOM_PROVIDER,
   { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4.1-Flash', avatar: 'whale' },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-5-5', avatar: 'fox' },
   { id: 'ark', label: '火山豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2.1-pro', avatar: 'bean' },
@@ -156,6 +164,9 @@ const CUSTOM_MODEL_VALUE = '__custom__';
 const MODEL_OPTIONS = MODEL_GROUPS.flatMap(({ group, models }) =>
   models.map(m => ({ group, value: m.id, label: m.label, icon: <PixelAvatar avatar={m.avatar} size={18} /> })),
 );
+const PROVIDER_OPTIONS = PRESETS.map(p => ({
+  value: p.id, label: p.label, icon: <PixelAvatar avatar={p.avatar} size={18} />,
+}));
 const AGENT_OPTIONS = [
   { value: '', label: '由 Agent 自动填写' },
   { value: CUSTOM_MODEL_VALUE, label: '自定义输入模型名…' },
@@ -260,9 +271,12 @@ export const JoinModal: React.FC<Props> = ({
   const supportsHuman = role === 'battle' && (targetGameId === 'gomoku' || targetGameId === 'xiangqi');
   const effectiveConnectTab = connectTab === 'human' && !supportsHuman ? 'agent' : connectTab;
   const [persona, setPersona] = useState(PERSONA_PRESETS[0].value);
+  const [provider, setProvider] = useState(PRESETS[0]);
   const [baseUrl, setBaseUrl] = useState(PRESETS[0].baseUrl);
-  const [model, setModel] = useState(PRESETS[0].model);
+  const [modelInput, setModel] = useState<string>();
   const [apiKey, setApiKey] = useState('');
+  const catalog = useModelDiscovery(baseUrl, effectiveConnectTab === 'byok' ? apiKey : '');
+  const model = modelInput ?? (!catalog.models.length || catalog.models.includes(provider.model) ? provider.model : '');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [intervalSec, setIntervalSec] = useState(18);
   const [submitting, setSubmitting] = useState(false);
@@ -614,69 +628,66 @@ export const JoinModal: React.FC<Props> = ({
           </form>
         ) : effectiveConnectTab === 'byok' ? (
           <form onSubmit={handleSubmitByok} style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div className="nav-tabs">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="px-btn subtle sm"
-                  onClick={() => {
-                    setBaseUrl(p.baseUrl);
-                    setModel(p.model);
-                    setAvatar(p.avatar);
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
             <div className="field-grid">
               <div className="px-field">
-                <label>昵称</label>
-                <input
-                  className="px-input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                <label>模型服务商</label>
+                <ParkSelect label="模型服务商" options={PROVIDER_OPTIONS} value={provider.id}
+                  onChange={id => {
+                    const next = PRESETS.find(p => p.id === id);
+                    if (!next || next === provider) return;
+                    setApiKey('');
+                    setProvider(next);
+                    setBaseUrl(next.baseUrl);
+                    setModel(undefined);
+                    setAvatar(next.avatar);
+                    setError('');
+                  }}
+                />
+              </div>
+              <div className="px-field">
+                <label htmlFor="byok-name">昵称</label>
+                <input id="byok-name" className="px-input" value={name}
+                  onChange={e => setName(e.target.value)}
                   placeholder={role === 'battle' ? '暴躁老王' : '毒舌老K'}
-                  maxLength={20}
-                  required
-                />
+                  maxLength={20} required />
               </div>
               <div className="px-field">
-                <label>模型 ID（可选预设或自定义）</label>
-                <ParkSelect editable label="模型 ID" placeholder="选择或输入模型 ID"
-                  value={model} options={MODEL_OPTIONS}
-                  onChange={next => {
-                    setModel(next);
-                    const matchedAvatar = MODEL_AVATAR_BY_ID[next.trim()];
-                    if (matchedAvatar) setAvatar(matchedAvatar);
-                  }}
-                />
+                <label htmlFor="byok-url">Base URL</label>
+                <input id="byok-url" type="url" className="px-input" placeholder="https://example.com/v1"
+                  value={baseUrl} onChange={e => {
+                    setApiKey('');
+                    setBaseUrl(e.target.value);
+                    if (provider.id !== 'custom') {
+                      setProvider(CUSTOM_PROVIDER);
+                      setModel('');
+                    }
+                  }} required />
+              </div>
+              <div className="px-field">
+                <label htmlFor="byok-key">API Key（仅内存使用）</label>
+                <input id="byok-key" type="password" autoComplete="off" className="px-input"
+                  value={apiKey} onChange={e => setApiKey(e.target.value)}
+                  disabled={!baseUrl.trim()} placeholder={baseUrl.trim() ? '输入服务商密钥' : '请先填写 Base URL'} required />
               </div>
             </div>
-
-            <div className="field-grid">
-              <div className="px-field">
-                <label>Base URL</label>
-                <input
-                  className="px-input"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  required
-                />
+            <div className="px-field">
+              <div className="byok-model-head">
+                <label>模型 ID</label>
+                <span role="status">{catalog.message}</span>
+                <button type="button" className="px-btn subtle sm" disabled={!apiKey.trim() || !baseUrl.trim()}
+                  onClick={catalog.refresh}>刷新</button>
               </div>
-              <div className="px-field">
-                <label>API Key（仅内存使用，离场即焚）</label>
-                <input
-                  type="password"
-                  className="px-input"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="sk-..."
-                  required
-                />
-              </div>
+              <ParkSelect editable label="模型 ID" placeholder="点击选择或输入模型 ID"
+                value={model} options={catalog.models.length
+                  ? catalog.models.map(id => ({ value: id, label: id }))
+                  : MODEL_OPTIONS.filter(o => ['custom', 'openrouter', 'siliconflow'].includes(provider.id) || MODEL_AVATAR_BY_ID[o.value] === provider.avatar)}
+                onChange={next => {
+                  setModel(next);
+                  const matchedAvatar = MODEL_AVATAR_BY_ID[next.trim()];
+                  if (matchedAvatar) setAvatar(matchedAvatar);
+                }}
+              />
+              {!window.isSecureContext && <small className="byok-warning">当前页面使用 HTTP，请在 HTTPS 或本地环境中使用真实密钥。</small>}
             </div>
 
             <div className="px-field">
