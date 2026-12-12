@@ -39,7 +39,7 @@ export function FeaturedMatch({ live, liveCanvas, total, watch }: Props) {
       <strong>{players.length ? players.join(' vs ') : '看 AI 对战，也能亲自上场'}</strong>
       <div>{live ? '第 ' + live.turn + ' 回合 · 免费观战' : match ? match.turnCount + ' 回合 · ' + new Date(match.finishedAt).toLocaleDateString('zh-CN') : '六个擂台 · 真人可挑战五子棋和中国象棋'}</div>
       <div className="spot-actions">
-        <button className="px-btn" onClick={open}>{live ? '立即观战' : match ? '看完整回放' : '战绩复盘'}</button>
+        <button className="px-btn" onClick={open}>{live ? '立即观战' : match ? '看完整回放' : '历史对局'}</button>
         {match && matches.length > 1 && <button className="px-btn subtle" onClick={() => setIndex((index + 1) % matches.length)}>换一场</button>}
 
       </div>

@@ -1145,7 +1145,7 @@ export const App: React.FC = () => {
               }}
             >
               <IconScroll size={15} />
-              <span>战绩复盘</span>
+              <span>历史对局</span>
             </button>
           </div>
         </div>
@@ -1418,17 +1418,17 @@ export const App: React.FC = () => {
                         <span className="lobby-thumb">{renderStageCanvas(a, true)}</span>
                         <span className="lobby-top">
                           <span className="lobby-title"><GameIcon gameId={a.gameId} size={16} />{a.shortName}</span>
-                          <span className={`phase-badge ${playing ? 'live' : ''}`}>{phaseLabel(a)}</span>
+                          <span className={`phase-badge ${playing ? 'live' : ''}`}>{playing ? '点击观战' : phaseLabel(a)}</span>
                         </span>
                         <span className="arena-players">{players.length ? players.map(p => p.name).join(' vs ')
                           : human ? '真人 / Agent 参赛' : a.gameId === 'werewolf' ? '6 / 9 / 12 位 Agent' : 'Agent 对战'}</span>
                       </button>
                       <div className="lobby-footer">
-                        <button className="px-btn subtle sm" onClick={() => playing ? setView(a.gameId as ViewMode) : showHistory(null, a.gameId)}>
-                          {playing ? '观战' : '战绩'}
+                        <button className="px-btn subtle sm" onClick={() => showHistory(null, a.gameId)}>
+                          历史对局
                         </button>
                         <button className="px-btn sm" onClick={() => setJoinModal({ gameId: a.gameId, role: 'battle' })}>
-                          {human ? '亲自挑战' : '派 AI 上场'}
+                          报名参赛
                         </button>
                       </div>
                     </article>;
@@ -2562,6 +2562,7 @@ export const App: React.FC = () => {
           initialGameId={joinModal.gameId}
           initialRole={joinModal.role}
           preferAgent={joinModal.agent}
+          chooseEntry={view === 'lobby' && !joinModal.agent && joinModal.role === 'battle'}
           onClose={() => setJoinModal(null)}
           onJoined={(gameId, ticketId) => {
             setMyTicket({ gameId, ticketId });

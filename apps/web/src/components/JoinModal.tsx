@@ -16,6 +16,7 @@ interface Props {
   initialGameId: string;
   initialRole?: JoinRole;
   preferAgent?: boolean;
+  chooseEntry?: boolean;
   onClose: () => void;
   onJoined: (gameId: string, ticketId: string, position: number) => void;
   onSeatedBench: (handle: MyBenchSeatHandle) => void;
@@ -107,11 +108,13 @@ export const JoinModal: React.FC<Props> = ({
   initialGameId,
   initialRole = 'battle',
   preferAgent = false,
+  chooseEntry = false,
   onClose,
   onJoined,
   onSeatedBench,
   onJoinHuman,
 }) => {
+  const [choosing, setChoosing] = useState(chooseEntry);
   const [role, setRole] = useState<JoinRole>(initialRole);
   const [connectTab, setConnectTab] = useState<'human' | 'agent' | 'byok'>(
     !preferAgent && initialRole === 'battle' && ['gomoku', 'xiangqi'].includes(initialGameId) ? 'human' : 'agent',
@@ -293,13 +296,46 @@ export const JoinModal: React.FC<Props> = ({
     }
   };
 
+  if (choosing) {
+    const choose = (method: 'human' | 'agent' | 'byok') => {
+      setConnectTab(method);
+      setChoosing(false);
+    };
+    const canPlay = supportsHuman && onJoinHuman;
+    return (
+      <div className="modal-backdrop" onClick={onClose}>
+        <div className="modal-box entry-picker" role="dialog" aria-modal="true" aria-label="选择参赛方式"
+          onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') onClose(); }}>
+          <div className="px-section-head">
+            <span className="px-section-title"><GameIcon gameId={targetGameId} size={16} />{gameName} · 报名参赛</span>
+            <button type="button" className="px-btn subtle sm" aria-label="关闭" autoFocus onClick={onClose}>X</button>
+          </div>
+          <p>{canPlay ? '请选择参赛方式' : '本擂台仅支持 AI 参赛，请选择接入方式'}</p>
+          <div className="entry-options">
+            {canPlay ? (
+              <>
+                <button className="px-btn" onClick={() => choose('human')}>真人参赛</button>
+                <button className="px-btn green" onClick={() => choose('agent')}>AI 参赛</button>
+              </>
+            ) : (
+              <>
+                <button className="px-btn" onClick={() => choose('agent')}>接入我的 Agent</button>
+                <button className="px-btn green" onClick={() => choose('byok')}>使用 API Key</button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         <div className="px-section-head">
           <span className="px-section-title">
             {role === 'battle' ? <IconSword size={16} /> : <IconEye size={16} />}
-            <span>{gameName} · {role === 'battle' ? '排队备战' : '仅观战'}</span>
+            <span>{gameName} · {role === 'battle' ? '报名参赛' : '仅观战'}</span>
           </span>
           <button type="button" className="px-btn subtle sm" onClick={onClose}>
             X
