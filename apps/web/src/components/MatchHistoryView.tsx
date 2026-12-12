@@ -94,12 +94,23 @@ export const MatchHistoryView: React.FC<Props> = ({
       .catch(() => { if (!controller.signal.aborted) setMissing(true); });
     return () => controller.abort();
   }, [selectedMatchId, local, loading, error, extra?.id]);
+  const [watching, setWatching] = useState(Boolean(selectedMatchId));
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  useEffect(() => setWatching(Boolean(selectedMatchId)), [selectedMatchId]);
+  const fullscreen = watching && !!selected?.hasReplay;
+  React.useLayoutEffect(() => {
+    const player = dialog.current;
+    if (!player) return;
+    player.showModal();
+    player.querySelector<HTMLElement>('.history-replay-box')?.focus({ preventScroll: true });
+    return () => player.close();
+  }, [fullscreen, selected?.id]);
   const detail = React.useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (selectedMatchId && selectedMatchId === selected?.id && window.innerWidth <= 820) {
+    if (!selected?.hasReplay && selectedMatchId && selectedMatchId === selected?.id && window.innerWidth <= 820) {
       detail.current?.scrollIntoView({ block: 'start' });
     }
-  }, [selectedMatchId, selected?.id]);
+  }, [selectedMatchId, selected?.id, selected?.hasReplay]);
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const [shareUrl, setShareUrl] = useState('');
   useEffect(() => { setShareUrl(''); }, [selected?.id]);
@@ -170,7 +181,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                   key={m.id}
                   type="button"
                   className={`history-row ${isSelected ? 'active' : ''}`}
-                  onClick={() => onSelectMatch(m.id)}
+                  onClick={() => m.id === selectedMatchId && m.hasReplay ? setWatching(true) : onSelectMatch(m.id)}
                 >
                   <div className="history-row-top">
                     <span className="history-row-game">
@@ -278,7 +289,17 @@ export const MatchHistoryView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <MatchReplayPlayer match={selected} />
+              {selected.hasReplay && (
+                <button className="px-btn replay-launch" onClick={() => selectedMatchId ? setWatching(true) : onSelectMatch(selected.id)}>
+                  ▶ 打开大屏回放 · {selected.turnCount} 回合
+                </button>
+              )}
+              {fullscreen && (
+                <dialog className="replay-theater" ref={dialog} aria-label="比赛回放"
+                  onCancel={e => { e.preventDefault(); setWatching(false); }}>
+                  <MatchReplayPlayer match={selected} onExit={() => setWatching(false)} />
+                </dialog>
+              )}
 
               <div className="px-card history-reflections-box">
                 <div className="px-section-head">
