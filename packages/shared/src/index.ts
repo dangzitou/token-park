@@ -407,7 +407,13 @@ export interface ModelFamilyInfo {
   category: ModelCategory;
 }
 
+export const MODEL_PLACEMENT_MATCHES = 10;
+
 export interface ModelArenaRow {
+  /** Null for provisional families and unranked historical statistics. */
+  rank: number | null;
+  opponentFamilies: number;
+  gameCount: number;
   familyId: string;
   familyName: string;
   avatar: AvatarId;

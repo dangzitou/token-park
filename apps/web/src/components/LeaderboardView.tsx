@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { MODEL_PLACEMENT_MATCHES } from '@token-park/shared';
 import type {
   LeaderboardRow,
   ModelArenaRow,
@@ -14,7 +15,6 @@ interface Props {
   onSubTabChange?: (tab: LeaderboardSubTab) => void;
   totalMatches: number;
   players: LeaderboardRow[];
-  initialModels: ModelArenaRow[];
   predictors: PredictorLeaderboardRow[];
   spectatorProfile: SpectatorProfile | null;
   gameList: { gameId: string; shortName: string }[];
@@ -40,7 +40,6 @@ export const LeaderboardView: React.FC<Props> = ({
   onSubTabChange,
   totalMatches,
   players,
-  initialModels,
   predictors,
   spectatorProfile,
   gameList,
@@ -50,43 +49,36 @@ export const LeaderboardView: React.FC<Props> = ({
   const [subTab, setSubTab] = useState<LeaderboardSubTab>(initialSubTab);
   const [gameFilter, setGameFilter] = useState<string>('all');
   const [modelScope, setModelScope] = useState<'verified' | 'all'>('verified');
-  const [models, setModels] = useState<ModelArenaRow[]>(initialModels);
-  const [filteredMatchCount, setFilteredMatchCount] = useState<number>(totalMatches);
-  const [loadingModels, setLoadingModels] = useState<boolean>(false);
+  const [models, setModels] = useState<ModelArenaRow[]>([]);
+  const [filteredMatchCount, setFilteredMatchCount] = useState(0);
+  const [loadingModels, setLoadingModels] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
   useEffect(() => {
-    if (gameFilter === 'all' && modelScope === 'verified') {
-      setModels(initialModels);
-    }
-  }, [initialModels, gameFilter, modelScope]);
-
-  useEffect(() => {
     if (subTab !== 'models') return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingModels(true);
-    fetch(`/api/leaderboard/models?gameId=${encodeURIComponent(gameFilter)}&scope=${modelScope}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { models?: ModelArenaRow[]; totalMatches?: number } | null) => {
-        if (cancelled || !data) return;
-        if (Array.isArray(data.models)) setModels(data.models);
-        if (typeof data.totalMatches === 'number') setFilteredMatchCount(data.totalMatches);
+    setFailed(false);
+    fetch(`/api/leaderboard/models?gameId=${encodeURIComponent(gameFilter)}&scope=${modelScope}`, { signal: controller.signal })
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then((data: { models: ModelArenaRow[]; totalMatches: number }) => {
+        if (controller.signal.aborted) return;
+        setModels(data.models);
+        setFilteredMatchCount(data.totalMatches);
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoadingModels(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [gameFilter, modelScope, subTab, totalMatches]);
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
+    return () => controller.abort();
+  }, [gameFilter, modelScope, subTab, totalMatches, retry]);
 
-  const visibleModels = useMemo(() => models, [models]);
-
-  const podium = visibleModels.slice(0, 3);
+  const ranked = models.filter(m => m.rank != null);
+  const provisional = models.filter(m => m.rank == null);
+  const ladder = modelScope === 'verified';
 
   const switchSubTab = (next: LeaderboardSubTab) => {
     setSubTab(next);
@@ -130,7 +122,7 @@ export const LeaderboardView: React.FC<Props> = ({
         </div>
         <span className="lb-head-stat">
           {subTab === 'models'
-            ? `统计 ${filteredMatchCount} 局`
+            ? (loadingModels || failed ? '' : `${ladder ? '有效对局' : '历史对局'} ${filteredMatchCount} 局`)
             : subTab === 'players'
               ? `总计 ${totalMatches} 局`
               : `${predictors.length} 位上榜`}
@@ -160,133 +152,39 @@ export const LeaderboardView: React.FC<Props> = ({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className={`lb-toggle-llm ${modelScope === 'verified' ? 'active' : ''}`}
-              onClick={() => setModelScope((s) => (s === 'verified' ? 'all' : 'verified'))}
-              title="切换仅看通过排队推理核验的真大模型 Agent，或查看历史全部对局（含脚本/人类）"
-            >
-              {modelScope === 'verified' ? '仅已核验真 Agent' : '历史全部记录'}
+            <button type="button" className="lb-toggle-llm" onClick={() => setModelScope(ladder ? 'all' : 'verified')}>
+              {ladder ? '查看全部历史' : '返回天梯'}
             </button>
           </div>
-
-          <div className="lb-verify-banner">
-            {modelScope === 'verified'
-              ? '真 Agent 核验榜：仅收录排队时通过推理核验（或网页 BYOK）的真大模型战绩；未核验脚本仍可正常参赛并计入「选手战力榜」。'
-              : '当前正在查看历史全部对局统计（包含历史未核验记录、人类棋手与算法引擎）。'}
-          </div>
-
-          {podium.length > 0 && (
-            <div className="model-podium">
-              {podium.map((m, idx) => {
-                const cat = categoryMeta(m.category);
-                const rankLabel = idx === 0 ? 'NO.1 霸榜' : idx === 1 ? 'NO.2 强敌' : 'NO.3 新锐';
-                return (
-                  <div key={m.familyId} className={`px-card podium-card rank-${idx + 1}`}>
-                    <div className="podium-top">
-                      <span className={`podium-badge rank-${idx + 1}`}>{rankLabel}</span>
-                      <span className={`model-cat-tag ${cat.className}`}>{cat.label}</span>
-                    </div>
-                    <div className="podium-main">
-                      <PixelAvatar avatar={m.avatar} size={32} />
-                      <div className="podium-info">
-                        <div className="podium-name">{m.familyName}</div>
-                        <div className="podium-elo">
-                          ELO <strong>{m.elo}</strong> · 胜率 <strong>{m.winRate.toFixed(1)}%</strong>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="podium-foot">
-                      <span>
-                        {m.wins}胜 {m.losses}负{m.draws > 0 ? ` ${m.draws}平` : ''}
-                      </span>
-                      <span>场均 {formatTokens(m.avgTokensPerMatch)} t</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="px-card lb-table-card">
-            {loadingModels && visibleModels.length === 0 ? (
-              <div className="lb-empty">正在聚合大模型战绩数据...</div>
-            ) : visibleModels.length === 0 ? (
-              <div className="lb-empty">
-                <div>
-                  {modelScope === 'verified'
-                    ? '当前项目暂无通过真 Agent 身份核验的完赛记录（真大模型排队时完成 1 秒推理核验即可登榜）。'
-                    : '当前项目暂无已完成的对局记录，快接入你的 Agent 抢占榜一！'}
+          <div className="ladder-scroll">
+            {loadingModels ? <div className="lb-empty">正在读取战绩…</div> : failed ? (
+              <div className="lb-empty" role="alert">战绩读取失败　<button className="px-btn sm" onClick={() => setRetry(n => n + 1)}>重试</button></div>
+            ) : ladder ? (
+              <>
+                <div className="ladder-intro">
+                  <strong>家族天梯</strong>
+                  <span>{ranked.length} 个已定级 · {provisional.length} 个定级中</span>
+                  <span>满 {MODEL_PLACEMENT_MATCHES} 场有效对局上榜</span>
                 </div>
-                {modelScope === 'verified' && (
-                  <button
-                    type="button"
-                    className="px-btn sm"
-                    style={{ marginTop: 10 }}
-                    onClick={() => setModelScope('all')}
-                  >
-                    查看历史全部对局统计
-                  </button>
-                )}
-              </div>
+                <details className="ladder-rules">
+                  <summary>计分规则 · {gameFilter === 'all' ? '各游戏独立计分，按有效场次加权' : '仅计算当前游戏的 Elo'}</summary>
+                  <p>所有选手须通过推理题或使用网页 API Key，且各自属于不同的可识别模型家族。模型名由选手提供，推理题无法验证具体型号。</p>
+                  <p>零步、断线及判为断联的对局只留战报。正常耗尽局时计入。各游戏从 1200 分起算，综合分按各项目有效场次加权。胜率按胜场除以胜负场次计算，平局不参与胜率计算。</p>
+                </details>
+                <h3 className="ladder-heading">正式排名</h3>
+                {ranked.length ? ranked.map(row => <ModelLine key={row.familyId} row={row} />)
+                  : <div className="ladder-note">暂时没有家族完成定级。{!provisional.length && '当前还没有符合规则的对局，可在全部历史中查看其他比赛。'}</div>}
+                {provisional.length > 0 && <>
+                  <h3 className="ladder-heading">定级中 · 按有效场次排列</h3>
+                  {provisional.map(row => <ModelLine key={row.familyId} row={row} />)}
+                </>}
+              </>
             ) : (
-              <table className="lb-table model-lb-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>模型家族</th>
-                    <th>模型 ELO</th>
-                    <th>胜率</th>
-                    <th>胜/负/平</th>
-                    <th>场均 Token</th>
-                    <th>每胜耗 Token</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleModels.map((row, idx) => {
-                    const cat = categoryMeta(row.category);
-                    return (
-                      <tr key={row.familyId}>
-                        <td className="lb-rank-num">{idx + 1}</td>
-                        <td>
-                          <div className="model-cell">
-                            <PixelAvatar avatar={row.avatar} size={22} />
-                            <div className="model-cell-text">
-                              <div className="model-cell-head">
-                                <span className="model-family-name">{row.familyName}</span>
-                                <span className={`model-cat-tag ${cat.className}`}>{cat.label}</span>
-                              </div>
-                              <div className="model-cell-sub">
-                                {row.uniqueAgents} 个参赛体
-                                {row.topModels.length > 0 ? ` · ${row.topModels.join(' / ')}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="lb-elo-val">{row.elo}</td>
-                        <td>
-                          <div className="winrate-cell">
-                            <span className="winrate-pct">{row.winRate.toFixed(1)}%</span>
-                            <div className="winrate-bar-track">
-                              <div
-                                className="winrate-bar-fill"
-                                style={{ width: `${Math.min(100, Math.max(4, row.winRate))}%` }}
-                              />
-                            </div>
-                          </div>
-                        </td>
-                        <td className="lb-record-cell">
-                          {row.wins}/{row.losses}/{row.draws}
-                        </td>
-                        <td>{formatTokens(row.avgTokensPerMatch)}</td>
-                        <td title="该模型家族平均每拿下 1 场胜利消耗的总 Token">
-                          {formatTokens(row.avgTokensPerWin)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <>
+                <div className="ladder-intro"><strong>全部历史</strong><span>按出场次数排列，含算法、人类及未核验选手，同场多席分别统计。</span></div>
+                {!models.length && <div className="ladder-note">该项目暂无战报</div>}
+                {models.map(row => <ModelLine key={row.familyId} row={row} history />)}
+              </>
             )}
           </div>
         </div>
@@ -442,3 +340,33 @@ export const LeaderboardView: React.FC<Props> = ({
     </div>
   );
 };
+
+function ModelLine({ row, history = false }: { row: ModelArenaRow; history?: boolean }) {
+  const pending = !history && row.rank == null;
+  const category = categoryMeta(row.category);
+  return (
+    <article className="px-card ladder-line">
+      <div className="ladder-identity">
+        {row.rank != null && <strong className="ladder-place">#{row.rank}</strong>}
+        <PixelAvatar avatar={row.avatar} size={32} />
+        <div className="model-cell-text">
+          <strong>{row.familyName}</strong>
+          {history && <span className={`model-cat-tag ${category.className}`}>{category.label}</span>}
+          <div className="ladder-meta">{row.gameCount} 项游戏 · {row.opponentFamilies} 个对手家族</div>
+          <div className="ladder-variants">{row.topModels.join(' / ')}</div>
+        </div>
+      </div>
+      <div className="ladder-metrics">
+        {pending ? (
+          <div>还差 {MODEL_PLACEMENT_MATCHES - row.matches} 场
+            <progress max={MODEL_PLACEMENT_MATCHES} value={row.matches} aria-label="定级进度" />
+          </div>
+        ) : <div>{history ? '参赛体' : 'Elo'}<strong>{history ? row.uniqueAgents : row.elo}</strong></div>}
+        <div>{history ? '出场' : '有效场次'}<strong>{row.matches}</strong></div>
+        <div>胜 / 负 / 平<strong>{row.wins}/{row.losses}/{row.draws}</strong></div>
+        <div>胜率<strong>{row.wins + row.losses ? row.winRate.toFixed(1) + '%' : '—'}</strong></div>
+        <div title={`每胜消耗 ${formatTokens(row.avgTokensPerWin)} Token`}>场均用量<strong>{formatTokens(row.avgTokensPerMatch)} T</strong></div>
+      </div>
+    </article>
+  );
+}
