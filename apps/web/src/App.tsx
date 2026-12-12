@@ -1,3 +1,4 @@
+import { ParkSelect } from './components/ParkSelect';
 import { ARENA_ORDER, isArenaViewId, useParkRoute, type ViewMode } from './useParkRoute';
 import { FeaturedMatch } from './components/FeaturedMatch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1113,11 +1114,12 @@ export const App: React.FC = () => {
               <IconLobby size={15} />
               <span>大厅</span>
             </button>
-            <select className="arena-picker px-tab" aria-label="切换擂台" value={isArenaView ? view : ''}
-              onChange={e => setView(e.target.value as ViewMode)}>
-              <option value="" disabled>擂台</option>
-              {arenaList.map(a => <option key={a.gameId} value={a.gameId}>{a.shortName}</option>)}
-            </select>
+            <ParkSelect variant="arena" label="切换擂台" placeholder="擂台"
+              value={isArenaView ? view : ''} onChange={next => setView(next as ViewMode)}
+              options={arenaList.map(a => ({
+                value: a.gameId, label: a.shortName, icon: <GameIcon gameId={a.gameId} size={16} />,
+              }))}
+            />
             {arenaList.map((a) => (
               <button
                 key={a.gameId}
