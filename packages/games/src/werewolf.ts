@@ -96,7 +96,7 @@ export interface WerewolfState {
   /** Seat display names learned from StepActionMeta */
   seatNames: Partial<Record<Side, string>>;
   /** Night working state (sanitized for non-authorized active players) */
-  wolfVotes: Partial<Record<Side, Side>>;
+  wolfVotes: Partial<Record<Side, Side | 'PASS'>>;
   wolfChat: WolfChatEntry[];
   pendingWolfTarget: Side | null;
   pendingPoisonTarget: Side | null;
@@ -720,14 +720,8 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
     }
 
     if (state.phase === 'night_wolf') {
-      const nonWolves = state.activeSides.filter(
-        (s) => state.alive[s] && state.roles[s] !== 'werewolf',
-      );
-      const targets =
-        nonWolves.length > 0
-          ? nonWolves
-          : state.activeSides.filter((s) => state.alive[s] && s !== side);
-      return targets.map((s) => `KILL:${SEAT_NUM[s]}`);
+      const alive = state.activeSides.filter((s) => state.alive[s]);
+      return [...alive.map((s) => `KILL:${SEAT_NUM[s]}`), 'PASS'];
     }
 
     if (state.phase === 'night_seer') {
@@ -872,7 +866,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
     // PASS / ABSTAIN / SAVE shortcuts
     if (
-      (upper === 'PASS' || upper === 'NONE' || upper === 'SKIP' || trimmed.includes('不用') || trimmed.includes('跳过')) &&
+      (upper === 'PASS' || upper === 'NONE' || upper === 'SKIP' || trimmed.includes('不用') || trimmed.includes('跳过') || trimmed.includes('空刀')) &&
       legalActions.includes('PASS')
     ) {
       return 'PASS';
@@ -957,13 +951,21 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
       if (state.wolfChat.length > 0) {
         const recentWolf = state.wolfChat
           .slice(-6)
-          .map((w) => `  第${w.day}夜 ${w.senderNum}号提议刀${w.targetNum}号：${w.text}`)
+          .map((w) =>
+            w.targetNum > 0
+              ? `  第${w.day}夜 ${w.senderNum}号提议刀${w.targetNum}号：${w.text}`
+              : `  第${w.day}夜 ${w.senderNum}号提议空刀：${w.text}`,
+          )
           .join('\n');
         privateLines.push(`【狼队夜间密聊】\n${recentWolf}`);
       }
       if (state.phase === 'night_wolf' && state.pendingWolfTarget) {
         privateLines.push(
-          `【今晚队友刀口】队友已暂定刀 ${SEAT_NUM[state.pendingWolfTarget]}号，你提交的 KILL:N 将作为最终落刀目标。`,
+          `【今晚队友刀口】队友已暂定刀 ${SEAT_NUM[state.pendingWolfTarget]}号，你提交的 KILL:N 或 PASS 将作为最终落刀决定。`,
+        );
+      } else if (state.phase === 'night_wolf' && Object.keys(state.wolfVotes).length > 0) {
+        privateLines.push(
+          '【今晚队友刀口】队友已暂定今晚空刀，你提交的 KILL:N 或 PASS 将作为最终落刀决定。',
         );
       }
     } else if (isSeer) {
@@ -1031,7 +1033,7 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
         '当前是【守卫夜间守护】：从 legalActions 中选一个 GUARD:N（如 "GUARD:3"）守护关键好人或自守，或选 PASS 空守（不可连续两晚守同一人）。';
     } else if (state.phase === 'night_wolf') {
       phaseDirective =
-        '当前是【狼人夜间行动】：从 legalActions 中选一个 KILL:N（如 "KILL:3"），在 taunt 中写一句仅狼队友可见的密谋短句（不会泄露给好人）。';
+        '当前是【狼人夜间行动】：从 legalActions 中选一个 KILL:N（如 "KILL:3"，可刀任意存活玩家，支持自刀骗药或刀队友）或选 PASS 空刀，在 taunt 中写一句仅狼队友可见的密谋短句（不会泄露给好人）。';
     } else if (state.phase === 'night_seer') {
       phaseDirective =
         '当前是【预言家查验】：从 legalActions 中选一个 CHECK:N（如 "CHECK:2"）查验其阵营。';
@@ -1124,32 +1126,60 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
 
     // 1. Night: Werewolves
     if (next.phase === 'night_wolf') {
-      const targetSide = parseSeatFromRaw(rawAction) ?? getAliveSides(next).find((s) => next.roles[s] !== 'werewolf') ?? side;
-      const targetNum = SEAT_NUM[targetSide];
-      next.wolfVotes[side] = targetSide;
-      next.pendingWolfTarget = targetSide;
+      const upper = rawAction.trim().toUpperCase();
+      if (upper === 'PASS') {
+        next.wolfVotes[side] = 'PASS';
+        next.pendingWolfTarget = null;
 
-      const whisper = cleanSpeechText(m?.taunt || m?.thought, `建议今晚刀 ${targetNum} 号`, 90);
-      next.wolfChat.push({
-        day: next.day,
-        senderSide: side,
-        senderNum: actorNum,
-        senderName: next.seatNames[side] ?? `${actorNum}号`,
-        targetNum,
-        text: whisper,
-      });
-      if (next.wolfChat.length > 24) {
-        next.wolfChat = next.wolfChat.slice(-24);
+        const whisper = cleanSpeechText(m?.taunt || m?.thought, '建议今晚空刀', 90);
+        next.wolfChat.push({
+          day: next.day,
+          senderSide: side,
+          senderNum: actorNum,
+          senderName: next.seatNames[side] ?? `${actorNum}号`,
+          targetNum: 0,
+          text: whisper,
+        });
+        if (next.wolfChat.length > 24) {
+          next.wolfChat = next.wolfChat.slice(-24);
+        }
+        next.nightActionLog.push({
+          day: next.day,
+          actorSide: side,
+          actorNum,
+          role: 'werewolf',
+          action: 'PASS',
+          summary: `${actorTag} 选择今晚空刀`,
+        });
+        events.push({ type: 'werewolf_night_action', side, payload: { role: 'werewolf', targetNum: 0 } });
+      } else {
+        const targetSide = parseSeatFromRaw(rawAction) ?? getAliveSides(next).find((s) => next.roles[s] !== 'werewolf') ?? side;
+        const targetNum = SEAT_NUM[targetSide];
+        next.wolfVotes[side] = targetSide;
+        next.pendingWolfTarget = targetSide;
+
+        const whisper = cleanSpeechText(m?.taunt || m?.thought, `建议今晚刀 ${targetNum} 号`, 90);
+        next.wolfChat.push({
+          day: next.day,
+          senderSide: side,
+          senderNum: actorNum,
+          senderName: next.seatNames[side] ?? `${actorNum}号`,
+          targetNum,
+          text: whisper,
+        });
+        if (next.wolfChat.length > 24) {
+          next.wolfChat = next.wolfChat.slice(-24);
+        }
+        next.nightActionLog.push({
+          day: next.day,
+          actorSide: side,
+          actorNum,
+          role: 'werewolf',
+          action: `KILL:${targetNum}`,
+          summary: `${actorTag} 锁定刀口 → ${seatTag(targetSide, next.seatNames)}`,
+        });
+        events.push({ type: 'werewolf_night_action', side, payload: { role: 'werewolf', targetNum } });
       }
-      next.nightActionLog.push({
-        day: next.day,
-        actorSide: side,
-        actorNum,
-        role: 'werewolf',
-        action: `KILL:${targetNum}`,
-        summary: `${actorTag} 锁定刀口 → ${seatTag(targetSide, next.seatNames)}`,
-      });
-      events.push({ type: 'werewolf_night_action', side, payload: { role: 'werewolf', targetNum } });
 
       next.pendingQueue = next.pendingQueue.filter((s) => s !== side);
       if (next.pendingQueue.length > 0) {
@@ -1567,7 +1597,21 @@ export const werewolfPlugin: GamePlugin<WerewolfState, string> = {
           };
         }
       }
-      const pick = legal[Math.floor(Math.random() * legal.length)];
+      const nonWolfKills = legal.filter((a) => {
+        if (!a.startsWith('KILL:')) return false;
+        const target = parseSeatFromRaw(a);
+        return Boolean(target && state.roles[target] !== 'werewolf');
+      });
+      const killPool = nonWolfKills.length > 0 ? nonWolfKills : legal.filter((a) => a.startsWith('KILL:'));
+      const pool = killPool.length > 0 ? killPool : legal;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      if (pick === 'PASS') {
+        return {
+          action: 'PASS',
+          thought: '今晚暂选择空刀观察局势',
+          taunt: '今晚先空刀，明天听发言找突破口。',
+        };
+      }
       const num = pick.split(':')[1];
       return {
         action: pick,

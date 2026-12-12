@@ -648,6 +648,7 @@ describe('Werewolf Plugin (6-Player Classic Social Deduction)', () => {
     expect(werewolfPlugin.parseAction('解药救人', ['PASS', 'SAVE', 'POISON:5'])).toBe('SAVE');
     expect(werewolfPlugin.parseAction('毒5号', ['PASS', 'SAVE', 'POISON:5'])).toBe('POISON:5');
     expect(werewolfPlugin.parseAction('不用药', ['PASS', 'SAVE'])).toBe('PASS');
+    expect(werewolfPlugin.parseAction('空刀', ['KILL:1', 'KILL:2', 'PASS'])).toBe('PASS');
     expect(werewolfPlugin.parseAction('SPEAK: 我是预言家', ['SPEAK'])).toBe('SPEAK');
     expect(werewolfPlugin.parseAction('投4号', ['VOTE:2', 'VOTE:4', 'ABSTAIN'])).toBe('VOTE:4');
     expect(werewolfPlugin.parseAction('弃票', ['VOTE:2', 'VOTE:4', 'ABSTAIN'])).toBe('ABSTAIN');
@@ -689,6 +690,46 @@ describe('Werewolf Plugin (6-Player Classic Social Deduction)', () => {
     expect(state.witchPoison).toBe(true);
     expect(werewolfPlugin.isSecretPhase!(state)).toBe(false);
     expect(werewolfPlugin.canPlayerSpeakPublicly!(state, villagers[0]).ok).toBe(true);
+  });
+
+  it('allows wolves to self-kill, kill teammates, or empty-kill (PASS)', () => {
+    // 1) Self-kill + witch save -> wolf survives as silver water
+    let state = werewolfPlugin.initState(WEREWOLF_SIDES);
+    const wolves = WEREWOLF_SIDES.filter((s) => state.roles[s] === 'werewolf');
+    const seer = WEREWOLF_SIDES.find((s) => state.roles[s] === 'seer')!;
+    const witch = WEREWOLF_SIDES.find((s) => state.roles[s] === 'witch')!;
+
+    const wolfLegal = werewolfPlugin.getLegalActions(state, wolves[0]);
+    expect(wolfLegal).toContain(`KILL:${SEAT_NUM[wolves[0]]}`);
+    expect(wolfLegal).toContain(`KILL:${SEAT_NUM[wolves[1]]}`);
+    expect(wolfLegal).toContain('PASS');
+
+    state = werewolfPlugin.step(state, { [wolves[0]]: `KILL:${SEAT_NUM[wolves[0]]}` }, { [wolves[0]]: { taunt: '首夜自刀骗药' } }).nextState;
+    state = werewolfPlugin.step(state, { [wolves[1]]: `KILL:${SEAT_NUM[wolves[0]]}` }, { [wolves[1]]: { taunt: '配合自刀' } }).nextState;
+    expect(state.pendingWolfTarget).toBe(wolves[0]);
+
+    state = werewolfPlugin.step(state, { [seer]: `CHECK:${SEAT_NUM[wolves[1]]}` }).nextState;
+    expect(werewolfPlugin.getLegalActions(state, witch)).toContain('SAVE');
+    state = werewolfPlugin.step(state, { [witch]: 'PASS' }).nextState;
+    expect(state.alive[wolves[0]]).toBe(false);
+    expect(state.nightDeaths).toContain(wolves[0]);
+
+    // 2) Empty kill (PASS) -> witch sees no kill target, cannot SAVE, peaceful night
+    let emptyState = werewolfPlugin.initState(WEREWOLF_SIDES);
+    const eWolves = WEREWOLF_SIDES.filter((s) => emptyState.roles[s] === 'werewolf');
+    const eSeer = WEREWOLF_SIDES.find((s) => emptyState.roles[s] === 'seer')!;
+    const eWitch = WEREWOLF_SIDES.find((s) => emptyState.roles[s] === 'witch')!;
+
+    emptyState = werewolfPlugin.step(emptyState, { [eWolves[0]]: `KILL:${SEAT_NUM[eSeer]}` }).nextState;
+    emptyState = werewolfPlugin.step(emptyState, { [eWolves[1]]: 'PASS' }, { [eWolves[1]]: { taunt: '今晚空刀' } }).nextState;
+    expect(emptyState.pendingWolfTarget).toBeNull();
+    expect(emptyState.wolfVotes[eWolves[1]]).toBe('PASS');
+
+    emptyState = werewolfPlugin.step(emptyState, { [eSeer]: `CHECK:${SEAT_NUM[eWolves[0]]}` }).nextState;
+    expect(werewolfPlugin.getLegalActions(emptyState, eWitch)).not.toContain('SAVE');
+    emptyState = werewolfPlugin.step(emptyState, { [eWitch]: 'PASS' }).nextState;
+    expect(emptyState.phase).toBe('day_speech');
+    expect(emptyState.nightDeaths).toEqual([]);
   });
 
   it('plays full 6-bot Werewolf matches cleanly to completion with valid team winnerSides', () => {

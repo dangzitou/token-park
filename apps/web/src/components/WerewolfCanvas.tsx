@@ -661,9 +661,10 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       if (!hideSecrets && night && s.wolfChat && s.wolfChat.length > 0) {
         const lastWolf = s.wolfChat[s.wolfChat.length - 1];
         ctx.font = 'bold 10px monospace';
+        const wolfActionLabel = lastWolf.targetNum > 0 ? `刀${lastWolf.targetNum}号` : '空刀';
         const wolfLines = wrapText(
           ctx,
-          `[狼队密聊] ${lastWolf.senderNum}号(刀${lastWolf.targetNum}号): ${lastWolf.text}`,
+          `[狼队密聊] ${lastWolf.senderNum}号(${wolfActionLabel}): ${lastWolf.text}`,
           bw - 28,
           4,
         );
