@@ -355,6 +355,7 @@ export interface MatchRecord {
 }
 
 export interface PostMatchRequestPayload {
+  canDefend?: boolean;
   matchId: string;
   gameId: string;
   gameName: string;
@@ -371,6 +372,7 @@ export interface PostMatchRequestPayload {
 }
 
 export interface PostMatchResponsePayload {
+  defend?: boolean;
   matchId: string;
   review?: string;
   statement?: string;

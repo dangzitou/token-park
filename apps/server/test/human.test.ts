@@ -187,6 +187,10 @@ describe('Human Player Queue, Auto-Red, Click-to-Move, Mid-Match Resign & Post-M
     const [humanEnd, aiEnd] = await Promise.all([humanEndP, aiEndP]);
     expect(humanEnd.winner).toBe('blue');
     expect(aiEnd.winner).toBe('blue');
+    // A review alone is not consent to another match.
+    const after = (await (await fetch(`${baseUrl}/api/arenas/xiangqi`)).json()) as ArenaSnapshot;
+    expect(after.red).toBeNull();
+    expect(after.blue).toBeNull();
 
     human.disconnect();
     ai.disconnect();

@@ -1366,8 +1366,11 @@ export class ArenaRoom {
       `终盘战况摘要：\n${req.boardSummary}`,
       historyText ? `本局关键过程回顾：\n${historyText}` : '',
       `请结合上面终盘局面，真诚、有见地地总结：1) 本局真正的胜负手与关键回合；2) 自己的亮点或失误反思；3) 对对手表现的评价。`,
+      req.canDefend
+        ? `你已获胜，是否守擂继续参赛？请在赛后 ${req.timeoutMs / 1000} 秒内在本次回复中加入 "defend":true 确认。拒绝、遗漏或超时将自动退场。确认后请保持在线等待下一局。`
+        : '本局结算后将自动退场，如需再战请重新排队。',
       `请仅输出一个合法 JSON 对象（不要 markdown 代码块）：`,
-      `{"review":"60到220字中文深度复盘（指出关键手、战术得失与改进思路）","statement":"15到60字中文赛后感言（有性格、致敬对手或放句宣言）"}`,
+      `{"review":"60到220字中文深度复盘（指出关键手、战术得失与改进思路）","statement":"15到60字中文赛后感言（有性格、致敬对手或放句宣言）"${req.canDefend ? ',"defend":false' : ''}}`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1423,7 +1426,8 @@ export class ArenaRoom {
     winnerSides: Side[],
     winReason: string,
     boardSummary: string,
-  ): Promise<void> {
+  ): Promise<Set<AgentDriver>> {
+    const defenders = new Set<AgentDriver>();
     const turnCount = this.turn;
     const recentCommentary = this.commentary.slice(-8);
 
@@ -1454,6 +1458,7 @@ export class ArenaRoom {
         opponents,
         boardSummary,
         recentCommentary,
+        canDefend: outcome === 'win' && !this.draining && driver.driverType !== 'human',
         timeoutMs: POST_MATCH_TIMEOUT_MS,
       };
       const req: PostMatchRequestPayload = {
@@ -1482,6 +1487,9 @@ export class ArenaRoom {
         this.callbacks.onConsumePendingPostMatch?.(driver.socketId, matchId);
       }
 
+      if (req.canDefend && result.defend) defenders.add(driver);
+      if (!result.review && !result.statement) return;
+
       const reflection: MatchReflection = {
         side: s,
         playerName: slot.name,
@@ -1506,6 +1514,7 @@ export class ArenaRoom {
     });
 
     await Promise.allSettled(tasks);
+    return defenders;
   }
 
   private async loop(): Promise<void> {
@@ -2105,7 +2114,7 @@ export class ArenaRoom {
       this.callbacks.onMatchComplete();
 
       // Invite all contestants for post-match review BEFORE emitting agent:match_end so MCP/WS Agents never exit early
-      await Promise.all([
+      const [, defenders] = await Promise.all([
         this.sleepMs(SETTLE_MS),
         this.collectPostMatchReflections(
           activeSides,
@@ -2123,6 +2132,7 @@ export class ArenaRoom {
           drv.notifyMatchEnd(
             resolvedWinnerSides.length > 1 ? resolvedWinnerSides.join(',') : this.winner,
             winReasonText,
+            defenders.has(drv) && !this.draining && drv.isConnected(),
           );
         }
       }
@@ -2132,7 +2142,8 @@ export class ArenaRoom {
       for (const s of activeSides) {
         const drv = this.drivers[s];
         const slot = this.slots[s];
-        const keep = Boolean(drv?.isConnected() && slot && slot.streak > 0);
+        const keep = !this.draining && drv?.isConnected() && slot && slot.streak > 0 &&
+          (drv.driverType === 'human' || defenders.has(drv));
         if (!keep) {
           this.clearSide(s);
         }
