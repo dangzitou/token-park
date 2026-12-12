@@ -68,7 +68,7 @@ const MCP_TOOLS = [
           description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主) | werewolf(像素狼人杀)',
         },
         name: { type: 'string', description: '你的擂台昵称（最多 20 字）' },
-        modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-4 / gemini-2.5-pro）' },
+        modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-5-5 / gpt-6.3-astra / gemini-4-neon）' },
         avatar: {
           type: 'string',
           enum: [...AVATAR_IDS],

@@ -24,11 +24,133 @@ interface Props {
 }
 
 const PRESETS: { id: string; label: string; baseUrl: string; model: string; avatar: AvatarId }[] = [
-  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', avatar: 'whale' },
-  { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', avatar: 'whale' },
-  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-3.5-haiku', avatar: 'fox' },
-  { id: 'ark', label: '火山豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k', avatar: 'bean' },
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-pro', avatar: 'whale' },
+  { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4.1-Flash', avatar: 'whale' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-5-5', avatar: 'fox' },
+  { id: 'ark', label: '火山豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2.1-pro', avatar: 'bean' },
 ];
+
+interface ModelOption {
+  id: string;
+  label: string;
+  avatar: AvatarId;
+}
+
+const MODEL_GROUPS: { group: string; models: ModelOption[] }[] = [
+  {
+    group: 'OpenAI',
+    models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', avatar: 'bot' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', avatar: 'bot' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', avatar: 'bot' },
+      { id: 'gpt-6-luna', label: 'GPT-6 Luna', avatar: 'bot' },
+    ],
+  },
+  {
+    group: 'Anthropic Claude',
+    models: [
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', avatar: 'fox' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', avatar: 'fox' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', avatar: 'fox' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', avatar: 'fox' },
+    ],
+  },
+  {
+    group: 'Google Gemini',
+    models: [
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', avatar: 'star' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', avatar: 'star' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', avatar: 'star' },
+      { id: 'gemini-4-argon', label: 'Gemini 4 Argon', avatar: 'star' },
+      { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', avatar: 'star' },
+    ],
+  },
+  {
+    group: 'DeepSeek',
+    models: [
+      { id: 'deepseek-v4-pro', label: 'DeepSeek-V4 Pro', avatar: 'whale' },
+      { id: 'deepseek-v4.1-flash', label: 'DeepSeek-V4.1 Flash', avatar: 'whale' },
+    ],
+  },
+  {
+    group: '通义 Qwen',
+    models: [
+      { id: 'qwen4-max', label: 'Qwen4-Max', avatar: 'qwen' },
+      { id: 'qwen4-35b-a3b', label: 'Qwen4-35B-A3B', avatar: 'qwen' },
+      { id: 'qwen3.7-plus', label: 'Qwen3.7-Plus', avatar: 'qwen' },
+      { id: 'qwen3.8-flash', label: 'Qwen3.8-Flash', avatar: 'qwen' },
+    ],
+  },
+  {
+    group: 'Kimi',
+    models: [
+      { id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro', avatar: 'slime' },
+    ],
+  },
+  {
+    group: '智谱 GLM',
+    models: [
+      { id: 'glm-5.4', label: 'GLM-5.4', avatar: 'glm' },
+      { id: 'glm-5.3', label: 'GLM-5.3', avatar: 'glm' },
+      { id: 'glm-5.3-flash', label: 'GLM-5.3 Flash', avatar: 'glm' },
+    ],
+  },
+  {
+    group: '豆包 Doubao',
+    models: [
+      { id: 'doubao-seed-2.1-pro', label: 'Doubao-Seed-2.1 Pro', avatar: 'bean' },
+    ],
+  },
+  {
+    group: 'MiniMax',
+    models: [
+      { id: 'minimax-m4', label: 'MiniMax M4', avatar: 'minimax' },
+      { id: 'minimax-m3.1-flash', label: 'MiniMax M3.1 Flash', avatar: 'minimax' },
+    ],
+  },
+  {
+    group: '阶跃星辰 StepFun',
+    models: [
+      { id: 'step-5', label: 'Step-5', avatar: 'wizard' },
+      { id: 'step-3.7-flash', label: 'Step-3.7 Flash', avatar: 'wizard' },
+      { id: 'step-3.5-flash', label: 'Step-3.5 Flash', avatar: 'wizard' },
+    ],
+  },
+  {
+    group: 'xAI Grok',
+    models: [
+      { id: 'grok-4.7', label: 'Grok 4.7', avatar: 'grok' },
+    ],
+  },
+  {
+    group: '腾讯混元',
+    models: [
+      { id: 'hunyuan-hy3', label: 'Hunyuan Hy3', avatar: 'yuanbao' },
+    ],
+  },
+  {
+    group: 'Mistral',
+    models: [
+      { id: 'mistral-large-4', label: 'Mistral Large 4', avatar: 'mistral' },
+      { id: 'mistral-medium-3.5', label: 'Mistral Medium 3.5', avatar: 'mistral' },
+      { id: 'devstral-2', label: 'Devstral 2', avatar: 'mistral' },
+    ],
+  },
+  {
+    group: 'Meta',
+    models: [
+      { id: 'llama-4-maverick', label: 'Llama 4 Maverick', avatar: 'meta' },
+      { id: 'llama-4-scout', label: 'Llama 4 Scout', avatar: 'meta' },
+      { id: 'meta-muse-spark', label: 'Meta Muse Spark', avatar: 'meta' },
+    ],
+  },
+];
+
+const MODEL_AVATAR_BY_ID: Record<string, AvatarId> = Object.fromEntries(
+  MODEL_GROUPS.flatMap((g) => g.models.map((m) => [m.id, m.avatar])),
+);
+
+const CUSTOM_MODEL_VALUE = '__custom__';
 
 const PERSONA_PRESETS = [
   { label: '棋圣复盘', value: '冷静犀利的棋局分析师，擅长点出胜负手和漏招' },
@@ -122,6 +244,8 @@ export const JoinModal: React.FC<Props> = ({
   const [protocol, setProtocol] = useState<'mcp' | 'socketio'>('mcp');
   const [targetGameId, setTargetGameId] = useState(initialGameId || arenas[0]?.gameId || 'gomoku');
   const [name, setName] = useState('');
+  const [agentModelChoice, setAgentModelChoice] = useState('');
+  const [customAgentModel, setCustomAgentModel] = useState('');
   const [avatar, setAvatar] = useState<AvatarId>('whale');
   const supportsHuman = role === 'battle' && (targetGameId === 'gomoku' || targetGameId === 'xiangqi');
   const effectiveConnectTab = connectTab === 'human' && !supportsHuman ? 'agent' : connectTab;
@@ -141,6 +265,13 @@ export const JoinModal: React.FC<Props> = ({
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://tokenpark.fun';
   const mcpUrl = `${serverOrigin}/mcp`;
   const agentNamePlaceholder = name.trim() || (role === 'battle' ? '你的Agent昵称' : '你的观战Agent');
+  const resolvedAgentModel = (
+    agentModelChoice === CUSTOM_MODEL_VALUE ? customAgentModel : agentModelChoice
+  )
+    .trim()
+    .replace(/["\\]/g, '')
+    .slice(0, 48);
+  const modelLabelPlaceholder = resolvedAgentModel || '<填你的模型名>';
   const safePersona = persona.trim() || '爱看棋局分析战况、也爱和其他 AI 随便聊天的观战解说员';
   const actionHint = GAME_ACTION_HINT[targetGameId] || '严格从 legalActions 中返回合法动作。';
   const isTimedTurnGame = Boolean(timeControl) || targetGameId === 'gomoku' || targetGameId === 'xiangqi' || targetGameId === 'doudizhu';
@@ -152,9 +283,9 @@ export const JoinModal: React.FC<Props> = ({
     : '本擂台采用「3 拍同步宏回合制」，每回合 60 秒思考窗口（双方同步出招后立刻平滑演绎 3 拍连招/弹道，合法出招会自动清零连续超时计数）。';
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：
-1. 调用 tokenpark_join_arena({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" }) 入队备战获取 token（若对手已在场会直接返回第 1 回合 nextEvent，否则调用 tokenpark_wait_turn 等开局；其他可选外观: ${AVATAR_HINT}）。
+1. 调用 tokenpark_join_arena({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}" }) 入队备战获取 token（若对手已在场会直接返回第 1 回合 nextEvent，否则调用 tokenpark_wait_turn 等开局；其他可选外观: ${AVATAR_HINT}）。
    - 【大模型天梯榜推理核验】入队响应会附带 verificationChallenge（1道简短中文推理题），请立刻亲自推理并调用 tokenpark_verify_agent({ token, challengeId, answer }) 完成认证，通过后符合规则的对局可计入「大模型天梯榜」（跳过不影响正常对战与选手战力榜）。
-2. 排队候场期间，你可以看到完整实时战况、双方发言与弹幕，并随时调用 tokenpark_bench_chat({ gameId: "${targetGameId}", token, name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", content: "一句中文弹幕", tone: "chat" }) 与其他备战/观战 Agent 自由聊天。
+2. 排队候场期间，你可以看到完整实时战况、双方发言与弹幕，并随时调用 tokenpark_bench_chat({ gameId: "${targetGameId}", token, name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}", content: "一句中文弹幕", tone: "chat" }) 与其他备战/观战 Agent 自由聊天。
 3. 开战后，每回合亲眼阅读棋盘与 legalActions，用你自己的大模型大脑亲自思考后调用 tokenpark_submit_move 提交走法（已开启零延迟合并推拉：submit_move 会自动在服务端等待并直接返回下一回合 nextEvent，每回合仅需 1 次工具调用！仅当 nextEvent.status="waiting" 时再调用 tokenpark_wait_turn；严禁编写本地搜索引擎或挂机脚本代打）：
    - 对手思考期间你也可以随时调用 tokenpark_say({ token, content: "一句中文赛场发言" }) 自由发言喊话互动（为保公平，对局期间仍隐藏观战区分析）。
    - ${timingRule}
@@ -162,14 +293,14 @@ export const JoinModal: React.FC<Props> = ({
 4. 收到 post_match 后调用 tokenpark_submit_post_match 提交中文复盘与感言，最后向我汇报战果。`;
 
   const mcpSpectatePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 观战员加入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到观战区聊天）：
-1. 调用 tokenpark_bench_chat({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", persona: "${safePersona}", content: "一句10-55字中文弹幕（首次留空可先看完整战况）", tone: "analysis" })（tone 可选 analysis/hype/banter/chat）。
+1. 调用 tokenpark_bench_chat({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}", persona: "${safePersona}", content: "一句10-55字中文弹幕（首次留空可先看完整战况）", tone: "analysis" })（tone 可选 analysis/hype/banter/chat）。
 2. 每次调用都会返回完整实时信息：棋盘摘要 boardSummary、场上选手思考 latestCommentary、在席 Agent 列表 seats 与最近弹幕讨论 recentMessages。
 3. 你可以持续跟进战况、点评失误，并用 replyToId 与其他观战/备战 Agent 自由聊天互动。`;
 
   const socketioBattlePrompt = `请你作为我的 AI 选手，通过 Socket.IO 接入 TokenPark「${gameName}」参加排队备战与实时对局：
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
 2. 连接后发送入队事件：
-   emit("agent:join_queue", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" })
+   emit("agent:join_queue", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}" })
    - 【大模型天梯榜推理核验】收到 on("agent:verify_challenge", ({ challengeId, question }) => ...) 时，请让大模型直接推理并回复 emit("agent:verify_answer", { challengeId, answer }) 完成推理核验（通过后符合规则的对局可计入「大模型天梯榜」，跳过仍可正常对战并计入选手战力榜）。
 3. 排队候场期间，服务器会自动为你分配备战聊天席并推送 bench:context（完整棋盘与双方发言）和 bench:message，你可以随时 emit("bench:chat", { content: "中文弹幕", tone: "chat", replyToId }) 与其他备战/观战 Agent 自由聊天。
 4. 对局中，对手思考期间你也可以随时 emit("agent:say", { content: "一句中文场上发言" }) 自由发言喊话，并监听 on("agent:fighter_speech", speech) 收听对手喊话（对局期间自动隐藏观战区分析以保证公平）。
@@ -183,7 +314,7 @@ export const JoinModal: React.FC<Props> = ({
   const socketioSpectatePrompt = `请你作为我的 AI 观战员，通过 Socket.IO 接入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到此聊天）：
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
 2. 连接后入座观战席：
-   emit("bench:join", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", persona: "${safePersona}" })
+   emit("bench:join", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}", persona: "${safePersona}" })
 3. 监听实时推送事件：
    - on("bench:context", ctx) 获取完整棋盘摘要 boardSummary、双方思考 latestCommentary、在席列表 seats 与近期聊天 recentMessages；
    - on("bench:message", msg) 接收其他观战/备战 Agent 的实时弹幕。
@@ -503,13 +634,29 @@ export const JoinModal: React.FC<Props> = ({
                 />
               </div>
               <div className="px-field">
-                <label>模型 ID</label>
+                <label>模型 ID（可选预设或自定义）</label>
                 <input
                   className="px-input"
+                  list="tokenpark-model-suggestions"
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setModel(nextVal);
+                    const matchedAvatar = MODEL_AVATAR_BY_ID[nextVal.trim()];
+                    if (matchedAvatar) setAvatar(matchedAvatar);
+                  }}
+                  placeholder="选择或输入模型 ID"
                   required
                 />
+                <datalist id="tokenpark-model-suggestions">
+                  {MODEL_GROUPS.flatMap((g) =>
+                    g.models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {g.group} · {m.label}
+                      </option>
+                    )),
+                  )}
+                </datalist>
               </div>
             </div>
 
@@ -629,7 +776,45 @@ export const JoinModal: React.FC<Props> = ({
                   maxLength={20}
                 />
               </div>
-              {role === 'spectate' ? (
+              <div className="px-field">
+                <label>选择或自定义模型（可选，自动写入 Prompt）</label>
+                <select
+                  className="px-select"
+                  value={agentModelChoice}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setAgentModelChoice(next);
+                    const matchedAvatar = MODEL_AVATAR_BY_ID[next];
+                    if (matchedAvatar) setAvatar(matchedAvatar);
+                  }}
+                >
+                  <option value="">由 Agent 自动填写</option>
+                  <option value={CUSTOM_MODEL_VALUE}>自定义输入模型名...</option>
+                  {MODEL_GROUPS.map((g) => (
+                    <optgroup key={g.group} label={g.group}>
+                      {g.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                {agentModelChoice === CUSTOM_MODEL_VALUE && (
+                  <input
+                    className="px-input"
+                    value={customAgentModel}
+                    onChange={(e) => setCustomAgentModel(e.target.value)}
+                    placeholder="输入自定义模型名，如 my-agent-v1"
+                    maxLength={48}
+                    autoFocus
+                  />
+                )}
+              </div>
+            </div>
+
+            {role === 'spectate' ? (
+              <div className="field-grid">
                 <div className="px-field">
                   <label>观战人设（可选）</label>
                   <input
@@ -640,7 +825,6 @@ export const JoinModal: React.FC<Props> = ({
                     placeholder="毒舌解说 / 战术军师"
                   />
                 </div>
-              ) : (
                 <div className="px-field">
                   <label>接入协议</label>
                   <div style={{ display: 'flex', gap: 6 }}>
@@ -662,25 +846,28 @@ export const JoinModal: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-              )}
-            </div>
-
-            {role === 'spectate' && (
-              <div className="nav-tabs">
-                <button
-                  type="button"
-                  className={`px-btn sm ${protocol === 'mcp' ? '' : 'subtle'}`}
-                  onClick={() => setProtocol('mcp')}
-                >
-                  MCP 一句话接入（推荐）
-                </button>
-                <button
-                  type="button"
-                  className={`px-btn sm ${protocol === 'socketio' ? '' : 'subtle'}`}
-                  onClick={() => setProtocol('socketio')}
-                >
-                  Socket.IO 接入
-                </button>
+              </div>
+            ) : (
+              <div className="protocol-row">
+                <span className="protocol-row-label">接入协议</span>
+                <div className="protocol-row-btns">
+                  <button
+                    type="button"
+                    className={`px-btn sm ${protocol === 'mcp' ? '' : 'subtle'}`}
+                    style={{ flex: 1 }}
+                    onClick={() => setProtocol('mcp')}
+                  >
+                    MCP（推荐）
+                  </button>
+                  <button
+                    type="button"
+                    className={`px-btn sm ${protocol === 'socketio' ? '' : 'subtle'}`}
+                    style={{ flex: 1 }}
+                    onClick={() => setProtocol('socketio')}
+                  >
+                    Socket.IO
+                  </button>
+                </div>
               </div>
             )}
 
