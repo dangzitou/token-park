@@ -4822,7 +4822,7 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   .lobby-top, .lobby-footer { gap: 4px; }
   .lobby-top .phase-badge { font-size: 10px; padding: 1px 3px; }
   .lobby-footer .px-btn, .spot-actions .px-btn { font-size: 12px; padding: 6px 3px; white-space: nowrap; }
-  .lobby-footer .px-btn:first-child { flex: .7; }
+
   .spotlight { padding: 6px; gap: 4px; align-items: center; }
   .spot-copy { font-size: 11px; padding: 5px 3px; gap: 7px; }
   .spot-copy strong { font-size: 16px; }
@@ -4932,4 +4932,13 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   .model-view .lb-subtab { padding: 7px 2px; gap: 2px; white-space: nowrap; }
   .model-view .lb-subtab svg { display: none; }
   .ladder-intro { gap: 5px 10px; font-size: 12px; }
+}
+
+.entry-picker { max-width: 420px; padding: 14px; gap: 14px; color: var(--ink); }
+.entry-picker p { font-size: 13px; }
+.entry-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.entry-options .px-btn { min-height: 46px; padding: 7px 3px; }
+@media (max-width: 360px) {
+  .lobby-footer .px-btn { font-size: 11px; padding-inline: 1px; }
+  .entry-options .px-btn { font-size: 12px; }
 }
