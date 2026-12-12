@@ -253,6 +253,8 @@ export interface ArenaSnapshot {
   allowedPlayerCounts?: number[];
   /** Current active or target table size (e.g. 6, 9, or 12 for dynamic Werewolf) */
   tableSize?: number;
+  /** One-shot Werewolf reservation. Absent in automatic matchmaking. */
+  fixedTable?: { size: number; expiresAt: number; startsAt: number | null };
   /** True when the server is draining active matches before a graceful restart */
   draining?: boolean;
   red: PlayerSlot | null;

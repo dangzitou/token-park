@@ -75,6 +75,8 @@ const LATE_POST_MATCH_TTL_MS = 180_000;
 const HUMAN_DECISION_TIMEOUT_MS = 45_000;
 const HUMAN_REST_DURATION_MS = 180_000;
 const SCALE_GATHER_MS = 2500;
+const TABLE_IDLE_MS = 10 * 60_000;
+const TABLE_COUNTDOWN_MS = 5000;
 
 export interface ArenaRoomOptions {
   humanDecisionTimeoutMs?: number;
@@ -118,6 +120,7 @@ export class ArenaRoom {
   private readonly allowedPlayerCounts: number[] | null;
   private readonly scaleGatherMs: number;
   private readonly supportedSides: Side[];
+  private fixedTable: { owner: string; size: number; expiresAt: number; startsAt: number | null } | null = null;
   private lastMatchTableSize: number | null = null;
 
   private drivers: Partial<Record<Side, AgentDriver | null>> = {};
@@ -556,7 +559,7 @@ export class ArenaRoom {
     if (!idOrSocketId) return false;
     if (this.isActiveFighter(idOrSocketId)) return true;
     if (this.draining) return false;
-    if (this.phase === 'waiting' && this.activeSeatedSides().length >= this.minPlayers) {
+    if (this.phase === 'waiting' && this.activeSeatedSides().length >= this.requiredPlayers) {
       for (const s of this.supportedSides) {
         const drv = this.drivers[s];
         if ((drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) && drv.socketId === idOrSocketId) {
@@ -684,9 +687,13 @@ export class ArenaRoom {
     }
   }
 
-  private waitForPlayers(): Promise<void> {
+  private waitForPlayers(timeoutMs?: number): Promise<void> {
     return new Promise<void>((resolve) => {
-      this.wakeWaiter = resolve;
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.notifyWaiter(), timeoutMs);
+      this.wakeWaiter = () => {
+        clearTimeout(timer);
+        resolve();
+      };
     });
   }
 
@@ -704,6 +711,10 @@ export class ArenaRoom {
   }
 
   private clearSide(side: Side): void {
+    if (this.fixedTable && this.drivers[side]) {
+      this.fixedTable.startsAt = null;
+      this.notifyWaiter();
+    }
     const slotId = this.slots[side]?.id;
     if (slotId) {
       this.fighterSpeechRates.delete(slotId);
@@ -748,7 +759,25 @@ export class ArenaRoom {
     return count;
   }
 
+  private get requiredPlayers(): number {
+    return this.fixedTable?.size ?? this.minPlayers;
+  }
+
+  setTableSize(owner: string, size: unknown): string | null {
+    if (this.plugin.id !== 'werewolf' || typeof size !== 'number' ||
+        (size !== 0 && !this.allowedPlayerCounts?.includes(size))) return '不支持的开局人数';
+    if (this.phase !== 'waiting' || this.draining) return '当前无法修改开局人数';
+    if (this.fixedTable && this.fixedTable.owner !== owner) return '已有其他人组局，仅发起人可修改';
+    if (this.fixedTable?.startsAt) return '开局倒计时中，人数已锁定';
+    if (size === (this.fixedTable?.size ?? 0)) return null;
+    if (size && size < this.activeSeatedSides().length) return '不能少于已入座人数';
+    this.fixedTable = size ? { owner, size, expiresAt: Date.now() + TABLE_IDLE_MS, startsAt: null } : null;
+    this.notifyWaiter();
+    return null;
+  }
+
   private resolveTargetPlayerCount(poolSize: number): number {
+    if (this.fixedTable) return this.fixedTable.size;
     if (!this.allowedPlayerCounts) return this.maxPlayers;
     let chosen = this.minPlayers;
     for (const tier of this.allowedPlayerCounts) {
@@ -864,6 +893,7 @@ export class ArenaRoom {
 
   enqueue(driver: AgentDriver): { ticketId: string; position: number } {
     const ticketId = `t_${crypto.randomUUID().slice(0, 8)}`;
+    if (this.fixedTable && !this.fixedTable.startsAt) this.fixedTable.expiresAt = Date.now() + TABLE_IDLE_MS;
     const entry: QueuedDriver = { ticketId, driver, joinedAt: Date.now() };
 
     let jumpedAheadOfAi = false;
@@ -1010,7 +1040,10 @@ export class ArenaRoom {
       humanRestPlayerName: this.humanRestPlayerName,
       timeControl: this.getTimeControl() ?? undefined,
       suggestedBeatMs: this.getSuggestedBeatMs(),
-      minPlayers: this.minPlayers,
+      minPlayers: this.requiredPlayers,
+      ...(this.fixedTable ? { fixedTable: {
+        size: this.fixedTable.size, startsAt: this.fixedTable.startsAt, expiresAt: this.fixedTable.expiresAt,
+      } } : {}),
       maxPlayers: this.maxPlayers,
       allowedPlayerCounts: this.allowedPlayerCounts ? [...this.allowedPlayerCounts] : undefined,
       tableSize: this.getCurrentTableSize(),
@@ -1522,7 +1555,13 @@ export class ArenaRoom {
       this.seatFromQueue();
       const seated = this.activeSeatedSides();
 
-      if (seated.length < this.minPlayers || this.draining) {
+      const table = this.fixedTable;
+      if (table && !table.startsAt && Date.now() >= table.expiresAt) {
+        this.fixedTable = null;
+        continue;
+      }
+      if (seated.length < this.requiredPlayers || this.draining) {
+        if (table) table.startsAt = null;
         this.phase = 'waiting';
         this.matchId = '';
         this.turn = 0;
@@ -1539,45 +1578,46 @@ export class ArenaRoom {
         this.lastEvents = [];
         this.postMatchReflections = [];
         this.boardState = this.plugin.initState(
-          seated.length >= this.minPlayers ? seated : this.supportedSides.slice(0, this.minPlayers),
+          seated.length >= this.requiredPlayers ? seated : this.supportedSides.slice(0, this.requiredPlayers),
         );
         this.emitSnapshot();
         this.callbacks.onBenchContext?.(this.getBenchContext());
-        await this.waitForPlayers();
+        await this.waitForPlayers(table ? table.expiresAt - Date.now() : undefined);
         continue;
       }
 
-      // For multi-tier dynamic arenas (e.g. Werewolf 6 / 9 / 12), briefly gather concurrent joiners before locking table size
-      if (this.allowedPlayerCounts && this.allowedPlayerCounts.length > 1 && this.scaleGatherMs > 0) {
-        const gatherDeadline = Date.now() + this.scaleGatherMs;
-        while (this.running && this.countConnectedPool() < this.maxPlayers) {
-          const remain = gatherDeadline - Date.now();
-          if (remain <= 0) break;
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(() => {
-              if (this.wakeWaiter === onWake) this.wakeWaiter = null;
-              resolve();
-            }, Math.min(remain, 250));
-            const onWake = () => {
-              clearTimeout(timer);
-              resolve();
-            };
-            this.wakeWaiter = onWake;
-          });
+      if (table) {
+        // Recheck connectivity on every wake. Losing a seat cancels the entire countdown.
+        if (!table.startsAt) {
+          table.startsAt = Date.now() + TABLE_COUNTDOWN_MS;
+          this.emitSnapshot();
+        }
+        const remaining = table.startsAt - Date.now();
+        if (remaining > 0) {
+          await this.waitForPlayers(Math.min(remaining, 250));
+          continue;
+        }
+      } else if (this.allowedPlayerCounts && this.allowedPlayerCounts.length > 1 && this.scaleGatherMs > 0) {
+        const deadline = Date.now() + this.scaleGatherMs;
+        while (this.running && !this.draining && !this.fixedTable && this.countConnectedPool() < this.maxPlayers) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await this.waitForPlayers(Math.min(remaining, 250));
         }
         if (!this.running) break;
-        if (this.draining) continue;
+        if (this.fixedTable) continue;
         this.seatFromQueue();
       }
 
       if (this.draining) continue;
 
       const finalSeated = this.activeSeatedSides();
-      if (finalSeated.length < this.minPlayers) {
+      if (finalSeated.length < this.requiredPlayers) {
         continue;
       }
 
       // 2+ players seated (for Tank: immediately starts with 2, or 3 if 3 are seated; for Werewolf: 6 / 9 / 12 auto-tier!)
+      this.fixedTable = null;
       const activeSides = finalSeated;
       const prevTableSize = this.lastMatchTableSize;
       this.lastMatchTableSize = activeSides.length;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import type {
   ArenaSnapshot,
@@ -404,3 +404,58 @@ describe('Werewolf Dynamic Auto-Scaling (6 / 9 / 12 Players)', () => {
     expect(match2.participants).toHaveLength(6);
   }, 120_000);
 });
+
+it('holds a fixed nine-seat table across staggered joins and restarts the countdown after a disconnect', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-park-ww-fixed-'));
+  const server = await createParkServer({ dataDir, webDist: path.join(dataDir, 'no-web'), logLevel: 'silent', scaleGatherMs: 100 });
+  const sockets: Socket[] = [];
+  try {
+    const url = await server.app.listen({ port: 0, host: '127.0.0.1' });
+    const room = server.arenas.get('werewolf')!;
+    const viewer = createClient(url, {
+      transports: ['websocket'], auth: { clientKind: 'browser', viewerId: 'test_organizer' },
+      extraHeaders: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    sockets.push(viewer);
+    await waitForEvent(viewer, 'connect');
+    viewer.emit('watch:arena', 'werewolf');
+    const setSize = (n: number) => viewer.timeout(2000).emitWithAck('werewolf:set_size', n);
+    expect(await setSize(7)).toBeTruthy();
+    for (const size of [6, 12, 0, 9]) expect(await setSize(size)).toBeNull();
+    expect(room.setTableSize('other', 0)).toBeTruthy();
+    const snap = () => room.getSnapshot();
+    expect(snap().tableSize).toBe(9);
+    expect((snap().boardState as WerewolfState).activeSides).toHaveLength(9);
+    const join = async (n: number) => {
+      const bot = await connectSocket(url);
+      sockets.push(bot);
+      bot.emit('agent:join_queue', { gameId: 'werewolf', name: 'Seat_' + n, modelLabel: 'model-' + n, avatar: 'fox' });
+      return bot;
+    };
+    for (let i = 1; i <= 8; i++) {
+      await join(i);
+      if (i >= 6) {
+        await new Promise(resolve => setTimeout(resolve, 220));
+        expect(snap().phase).toBe('waiting');
+        expect(snap().fixedTable?.startsAt).toBeNull();
+      }
+    }
+    const ninth = await join(9);
+    await vi.waitFor(() => expect(snap().fixedTable?.startsAt).toBeTruthy());
+    const firstDeadline = snap().fixedTable!.startsAt!;
+    ninth.disconnect();
+    await vi.waitFor(() => expect(snap().fixedTable?.startsAt).toBeNull());
+    await join(10);
+    await vi.waitFor(() => expect(snap().fixedTable?.startsAt).toBeGreaterThan(firstDeadline));
+    await join(11);
+    await vi.waitFor(() => expect(snap().phase).toBe('playing'), { timeout: 7000 });
+    expect(snap().tableSize).toBe(9);
+    expect(snap().fixedTable).toBeUndefined();
+    expect(snap().queue).toHaveLength(1);
+    expect(await setSize(12)).toBeTruthy();
+  } finally {
+    sockets.forEach(s => s.disconnect());
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 15000);

@@ -62,6 +62,7 @@ import { DoudizhuCanvas } from './components/DoudizhuCanvas';
 import { WerewolfCanvas } from './components/WerewolfCanvas';
 import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
+import { WerewolfSizeSettings } from './components/WerewolfSizeSettings';
 import { DanmakuSettingsPopover } from './components/DanmakuSettingsPopover';
 import { DiscussionPanel } from './components/DiscussionPanel';
 import { MatchHistoryView } from './components/MatchHistoryView';
@@ -876,7 +877,8 @@ export const App: React.FC = () => {
     }
     if (a.phase === 'settling') return '结算中';
     const n = seatedCount(a);
-    const req = a.minPlayers ?? a.maxPlayers;
+    const req = a.tableSize && a.gameId === 'werewolf' ? a.tableSize : a.minPlayers ?? a.maxPlayers;
+    if (a.fixedTable) return `${n}/${req} 组局中`;
     return n === 0 ? '虚位以待' : `${n}/${req} 待开战`;
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
@@ -1490,11 +1492,12 @@ export const App: React.FC = () => {
               {activeArena.maxPlayers > 3 ? (() => {
                 const wwTableSize = getArenaTableSize(activeArena);
                 const tierBadge =
+                  activeArena.fixedTable ? `已锁定 ${wwTableSize} 人局` :
                   wwTableSize >= 12
                     ? '12人标准大局（预女猎守·屠边）'
                     : wwTableSize >= 9
                       ? '9人标准局（预女猎·屠边）'
-                      : '6人经典局（满9/12人自动升级）';
+                      : activeArena.phase === 'waiting' ? '自动匹配 · 满 6 人组局' : '6人经典局';
                 return (
                 <>
                 <div className="werewolf-roster-bar">
@@ -1528,13 +1531,13 @@ export const App: React.FC = () => {
                     type="button"
                     className="vs-center ww-clock-btn"
                     style={{ cursor: 'pointer', fontFamily: 'inherit' }}
-                    title="点击设置狼人杀局时与单步思考上限"
+                    title="点击设置狼人杀开局人数与局时"
                     onClick={() => setClockTarget(activeArena.gameId)}
                   >
                     <span>
                       {activeArena.phase === 'playing' && activeArena.turnDeadline
                         ? `R${activeArena.turn} · ${Math.max(0, Math.ceil((activeArena.turnDeadline - nowMs) / 1000))}s`
-                        : `${seatedCount(activeArena)}/${wwTableSize}`}
+                        : `${seatedCount(activeArena)}/${wwTableSize} · 设置`}
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       <IconClock size={10} />
@@ -2112,7 +2115,13 @@ export const App: React.FC = () => {
                     <div className="stage-banner-card">
                       <IconSword size={28} />
                       <div style={{ fontSize: 15, fontWeight: 700 }}>
-                        {seatedCount(activeArena) === 0
+                        {activeArena.gameId === 'werewolf'
+                          ? activeArena.fixedTable?.startsAt
+                            ? `已满 ${activeArena.fixedTable.size} 人 · ${Math.max(0, Math.ceil((activeArena.fixedTable.startsAt - nowMs) / 1000))} 秒后开局`
+                            : seatedCount(activeArena) >= getArenaTableSize(activeArena)
+                              ? '正在组局…'
+                              : `已入座 ${seatedCount(activeArena)}/${getArenaTableSize(activeArena)} 人，还差 ${getArenaTableSize(activeArena) - seatedCount(activeArena)} 位`
+                          : seatedCount(activeArena) === 0
                           ? '等待真实玩家入场'
                           : (activeArena.minPlayers ?? 2) >= 3
                             ? `已落座 ${seatedCount(activeArena)}/${activeArena.minPlayers ?? 3} 人，还差 ${(activeArena.minPlayers ?? 3) - seatedCount(activeArena)} 位开局`
@@ -2556,6 +2565,10 @@ export const App: React.FC = () => {
         onUpdatePrefs={handleUpdateDanmakuPrefs}
         onResetPrefs={handleResetDanmakuPrefs}
         onClose={handleCloseDmSettings}
+        onTableSettings={view === 'werewolf' ? () => {
+          handleCloseDmSettings();
+          setClockTarget('werewolf');
+        } : undefined}
       />
 
       {joinModal && arenaList.length > 0 && (
@@ -2587,13 +2600,16 @@ export const App: React.FC = () => {
             <div className="px-section-head">
               <span className="px-section-title">
                 <IconClock size={16} />
-                <span>{arenas[clockTarget].shortName} · 真实棋钟设置（包干加秒制）</span>
+                <span>{arenas[clockTarget].shortName} · {clockTarget === 'werewolf' ? '人数与局时设置' : '真实棋钟设置（包干加秒制）'}</span>
               </span>
               <button type="button" className="px-btn subtle sm" onClick={() => setClockTarget(null)}>
                 X
               </button>
             </div>
 
+            {clockTarget === 'werewolf' ? (
+              <WerewolfSizeSettings arena={arenas[clockTarget]} socket={socket} now={nowMs} />
+            ) : (
             <div className="px-field">
               <label>经典象棋赛制一键预设</label>
               <div className="nav-tabs">
@@ -2624,6 +2640,7 @@ export const App: React.FC = () => {
                 })}
               </div>
             </div>
+            )}
 
             <div className="px-field">
               <label>基本局时（整盘可用思考总时间，耗尽判负）</label>
@@ -2642,7 +2659,7 @@ export const App: React.FC = () => {
             </div>
 
             <div className="px-field">
-              <label>每步加秒（Fischer 制：每走一着合法棋自动加时）</label>
+              <label>每步加秒{clockTarget !== 'werewolf' && '（Fischer 制：每走一着合法棋自动加时）'}</label>
               <div className="nav-tabs">
                 {[0, 10, 15, 30, 60].map((sec) => (
                   <button
@@ -2674,7 +2691,7 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ fontSize: 11, color: '#485e4c', lineHeight: 1.55 }}>
-              对齐真实象棋包干加秒制：开局快走可省下局时留给中残局深度思考，每步合法落子自动加秒，局时耗尽直接超时判负。防断联保护：WS 断线立即判负，MCP 连续 120 秒完全无心跳且未拉取回合才判定离线，单步超过上限直接清退。
+              {clockTarget === 'werewolf' ? '局时和加秒对所有席位生效。' : '对齐真实象棋包干加秒制：开局快走可省下局时留给中残局深度思考，每步合法落子自动加秒，局时耗尽直接超时判负。防断联保护：WS 断线立即判负，MCP 连续 120 秒完全无心跳且未拉取回合才判定离线，单步超过上限直接清退。'}
             </div>
           </div>
         </div>
