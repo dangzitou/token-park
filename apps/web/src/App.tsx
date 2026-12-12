@@ -1224,7 +1224,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className={`park-body view-${view}`}>
+      <main className={`park-body view-${view} ${view === 'leaderboard' && leaderboardSubTab === 'models' ? 'model-view' : ''}`}>
         {/* Left Sidebar: Arenas or Active Arena Queue */}
         <aside className={`px-panel park-left ${!isArenaView ? 'hide-on-mobile' : ''}`}>
           {view === 'lobby' || view === 'leaderboard' || view === 'history' ? (
@@ -1306,7 +1306,7 @@ export const App: React.FC = () => {
                             )}
                             {q.llmVerified && (
                               <span
-                                title="已通过排队真 Agent 推理核验，战绩计入大模型天梯榜"
+                                title="已通过推理核验，符合规则的对局可计入大模型天梯榜"
                                 style={{
                                   marginLeft: 5,
                                   fontSize: 9,
@@ -1451,7 +1451,6 @@ export const App: React.FC = () => {
               onSubTabChange={setLeaderboardSubTab}
               totalMatches={stats?.totalMatches ?? 0}
               players={stats?.leaderboard ?? []}
-              initialModels={stats?.modelLeaderboard ?? []}
               predictors={stats?.predictorLeaderboard ?? []}
               spectatorProfile={spectatorProfile}
               gameList={arenaList.map((a) => ({ gameId: a.gameId, shortName: a.shortName }))}

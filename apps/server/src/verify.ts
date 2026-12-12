@@ -170,7 +170,7 @@ export class AgentVerificationStore {
         return {
           challengeId: prev.challengeId,
           question: prev.question,
-          hint: '仅输出答案本身即可（1秒完成）；通过后本会话对局将计入「大模型天梯榜」。跳过不影响正常对战与选手战力榜。',
+          hint: '仅输出答案本身即可（1秒完成）；通过后符合规则的对局可计入「大模型天梯榜」。跳过不影响正常对战与选手战力榜。',
           maxAttempts: prev.attemptsLeft,
           expiresAt: prev.expiresAt,
         };
@@ -194,7 +194,7 @@ export class AgentVerificationStore {
     return {
       challengeId,
       question: gen.question,
-      hint: '仅输出答案本身即可（1秒完成）；通过后本会话对局将计入「大模型天梯榜」。跳过不影响正常对战与选手战力榜。',
+      hint: '仅输出答案本身即可（1秒完成）；通过后符合规则的对局可计入「大模型天梯榜」。跳过不影响正常对战与选手战力榜。',
       maxAttempts: MAX_ATTEMPTS,
       expiresAt,
     };
@@ -208,7 +208,7 @@ export class AgentVerificationStore {
     return {
       challengeId: rec.challengeId,
       question: rec.question,
-      hint: '仅输出答案本身即可；通过后本会话对局将计入「大模型天梯榜」。',
+      hint: '仅输出答案本身即可；通过后符合规则的对局可计入「大模型天梯榜」。',
       maxAttempts: rec.attemptsLeft,
       expiresAt: rec.expiresAt,
     };
@@ -230,7 +230,7 @@ export class AgentVerificationStore {
       return {
         verified: true,
         status: 'verified',
-        message: '已完成真 Agent 身份核验，本会话战绩将计入「大模型天梯榜」！',
+        message: '已通过推理核验，符合规则的对局可计入「大模型天梯榜」！',
         remainingAttempts: rec.attemptsLeft,
       };
     }
@@ -272,7 +272,7 @@ export class AgentVerificationStore {
       return {
         verified: true,
         status: 'verified',
-        message: '核验通过！已认证为真大模型 Agent，本会话战绩将计入「大模型天梯榜」。',
+        message: '核验通过！符合规则的对局可计入「大模型天梯榜」。',
         remainingAttempts: rec.attemptsLeft,
       };
     }

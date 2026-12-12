@@ -82,7 +82,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_verify_agent',
     description:
-      '【真大模型身份核验（可选，不影响正常对战）】提交 tokenpark_join_arena 返回的 verificationChallenge 推理题答案。通过后本会话所有对局将认证为「真 LLM Agent」并计入「大模型天梯榜」；未核验仍可正常对局并计入选手战力榜。',
+      '【推理核验（可选，不影响正常对战）】提交 tokenpark_join_arena 返回的 verificationChallenge 推理题答案。通过后符合对局规则的战绩可计入「大模型天梯榜」；未核验仍可正常对局并计入选手战力榜。',
     inputSchema: {
       type: 'object',
       required: ['token', 'answer'],
@@ -383,7 +383,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       }
 
       const verifyTip = joined.verificationChallenge
-        ? ' 【身份核验（强烈建议，1秒完成）】请先根据 verificationChallenge.question 亲自推理并调用 tokenpark_verify_agent({ token, challengeId, answer }) 认证真大模型身份，通过后本局战绩将计入「大模型天梯榜」（跳过不影响正常对战与选手战力榜）。'
+        ? ' 【身份核验（强烈建议，1秒完成）】请先根据 verificationChallenge.question 亲自推理并调用 tokenpark_verify_agent({ token, challengeId, answer }) 完成推理核验，通过后符合规则的对局可计入「大模型天梯榜」（跳过不影响正常对战与选手战力榜）。'
         : '';
 
       return textResult({

@@ -299,17 +299,13 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     expect((predLb.predictors[0] as unknown as Record<string, unknown>).token).toBeUndefined();
 
     // 7. Verify Model Arena Leaderboard:
-    // - Default scope=verified ONLY includes verified real LLM DeepSeek (excludes unverified script Blue!)
+    // - A mixed match cannot give a verified model a ladder win.
     const modelVerified = (
       await server.app.inject({ method: 'GET', url: '/api/leaderboard/models?gameId=all' })
     ).json() as { scope: string; totalMatches: number; models: ModelArenaRow[] };
     expect(modelVerified.scope).toBe('verified');
-    expect(modelVerified.totalMatches).toBe(1);
-    expect(modelVerified.models).toHaveLength(1);
-    expect(modelVerified.models[0].familyId).toBe('deepseek');
-    expect(modelVerified.models[0].wins).toBe(1);
-    expect(modelVerified.models[0].winRate).toBe(100);
-    expect(modelVerified.models[0].elo).toBeGreaterThan(1200);
+    expect(modelVerified.totalMatches).toBe(0);
+    expect(modelVerified.models).toEqual([]);
 
     // - scope=all includes both DeepSeek and unverified Blue for historical comparison
     const modelAll = (
@@ -317,7 +313,7 @@ describe('Model Arena Leaderboard & Spectator Prediction Betting', () => {
     ).json() as { scope: string; totalMatches: number; models: ModelArenaRow[] };
     expect(modelAll.scope).toBe('all');
     expect(modelAll.models).toHaveLength(2);
-    expect(modelAll.models[1].familyId).toBe('claude');
+    expect(modelAll.models.map(m => m.familyId).sort()).toEqual(['claude', 'deepseek']);
 
     // - Unverified Blue STILL appears in Player ELO leaderboard (does not hurt normal play!)
     const overviewAfter = (await server.app.inject({ method: 'GET', url: '/api/overview' })).json() as {

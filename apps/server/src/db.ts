@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   ALL_SIDES,
+  MODEL_PLACEMENT_MATCHES,
   classifyModelFamily,
   computeEloDelta,
   resolveAvatarId,
@@ -902,17 +903,17 @@ export class ParkDatabase {
       gameId === 'all'
         ? this.db
             .prepare(
-              `SELECT red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
+              `SELECT game_id, turn_count, win_reason, red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
                FROM matches
-               ORDER BY finished_at ASC`,
+               ORDER BY finished_at ASC, rowid ASC`,
             )
             .all()
         : this.db
             .prepare(
-              `SELECT red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
+              `SELECT game_id, turn_count, win_reason, red_name, blue_name, winner_side, winner_sides_json, tokens, participants_json
                FROM matches
                WHERE game_id = ?
-               ORDER BY finished_at ASC`,
+               ORDER BY finished_at ASC, rowid ASC`,
             )
             .all(gameId)
     ) as Record<string, unknown>[];
@@ -922,23 +923,19 @@ export class ParkDatabase {
       familyName: string;
       avatar: AvatarId;
       category: 'llm' | 'human' | 'engine';
-      elo: number;
+      ratings: Map<string, { elo: number; matches: number }>;
       matches: number;
       wins: number;
       losses: number;
       draws: number;
       totalTokens: number;
+      opponents: Set<string>;
       agents: Set<string>;
       modelCounts: Map<string, number>;
     }
 
     const families = new Map<string, FamilyAcc>();
-    const getOrCreate = (
-      modelLabel: string,
-      driverType?: string,
-      avatar?: AvatarId,
-    ): FamilyAcc => {
-      const info = classifyModelFamily(modelLabel, driverType, avatar);
+    const getOrCreate = (info: ReturnType<typeof classifyModelFamily>): FamilyAcc => {
       let acc = families.get(info.familyId);
       if (!acc) {
         acc = {
@@ -946,12 +943,13 @@ export class ParkDatabase {
           familyName: info.familyName,
           avatar: info.avatar,
           category: info.category,
-          elo: 1200,
+          ratings: new Map(),
           matches: 0,
           wins: 0,
           losses: 0,
           draws: 0,
           totalTokens: 0,
+          opponents: new Set<string>(),
           agents: new Set<string>(),
           modelCounts: new Map<string, number>(),
         };
@@ -963,6 +961,8 @@ export class ParkDatabase {
     let countedMatches = 0;
 
     for (const r of matchRows) {
+      const game = String(r.game_id);
+      if (scope === 'verified' && (Number(r.turn_count) < 1 || /断线|断联/.test(String(r.win_reason)))) continue;
       const winnerSide = String(r.winner_side) as Side | 'draw';
       const redName = String(r.red_name ?? '');
       const blueName = String(r.blue_name ?? '');
@@ -1024,44 +1024,50 @@ export class ParkDatabase {
         const meta = playerMeta.get(p.name);
         const effectiveModel = p.modelLabel && p.modelLabel !== '-' ? p.modelLabel : meta?.modelLabel ?? '-';
         const effectiveAvatar = resolveAvatarId(p.avatar ?? meta?.avatar, 'star');
-        const info = classifyModelFamily(effectiveModel, p.driverType, effectiveAvatar);
+        const info = classifyModelFamily(effectiveModel, p.driverType, scope === 'all' ? effectiveAvatar : undefined);
         const isVerifiedLlm =
           info.category === 'llm' && (p.llmVerified === true || p.driverType === 'byok');
-        const eligible = scope === 'all' ? true : isVerifiedLlm;
-        return { p, effectiveModel, effectiveAvatar, info, eligible };
+        // Never infer a ranked identity from a player's later nickname/profile.
+        const eligible = isVerifiedLlm && info.familyId !== 'other' && !!p.modelLabel?.trim() && p.modelLabel !== '-';
+        return { p, effectiveModel, info, eligible };
       });
 
-      if (scope === 'verified' && !inspected.some((x) => x.eligible)) {
-        continue;
+      if (scope === 'verified') {
+        const distinct = new Set(inspected.map(x => x.info.familyId));
+        if (inspected.length < 2 || distinct.size !== inspected.length || !inspected.every(x => x.eligible)) continue;
       }
       countedMatches += 1;
 
       const resolved = inspected.map((item) => {
-        if (!item.eligible) {
-          return { ...item, fam: null as FamilyAcc | null, currentElo: 1200 };
+        const fam = getOrCreate(item.info);
+        for (const other of inspected) {
+          if (other.info.familyId !== fam.familyId) fam.opponents.add(other.info.familyId);
         }
-        const fam = getOrCreate(item.effectiveModel, item.p.driverType, item.effectiveAvatar);
+        const rating = fam.ratings.get(game) ?? { elo: 1200, matches: 0 };
+        rating.matches += 1;
+        fam.ratings.set(game, rating);
         fam.matches += 1;
         fam.totalTokens += Math.max(0, Number(item.p.tokensUsed ?? 0));
         if (item.p.name) fam.agents.add(item.p.name);
         if (item.effectiveModel && item.effectiveModel !== '-' && item.effectiveModel.length <= 48) {
           fam.modelCounts.set(item.effectiveModel, (fam.modelCounts.get(item.effectiveModel) ?? 0) + 1);
         }
-        return { ...item, fam, currentElo: fam.elo };
+        return { ...item, fam, currentElo: rating.elo };
       });
 
-      const scale = 2 / Math.max(2, resolved.length);
+      if (resolved.length < 2) continue;
+      const scale = 2 / resolved.length;
       const deltas = new Map<string, number>();
       const addDelta = (familyId: string, d: number) => {
         deltas.set(familyId, (deltas.get(familyId) ?? 0) + d);
       };
 
       if (winnerSide === 'draw') {
-        const avgElo = resolved.reduce((sum, x) => sum + x.currentElo, 0) / Math.max(1, resolved.length);
-        for (const { fam } of resolved) {
-          if (!fam) continue;
+        const totalElo = resolved.reduce((sum, x) => sum + x.currentElo, 0);
+        for (const { fam, currentElo } of resolved) {
           fam.draws += 1;
-          const { winnerDelta } = computeEloDelta(fam.elo, avgElo, true);
+          const opponentElo = (totalElo - currentElo) / (resolved.length - 1);
+          const { winnerDelta } = computeEloDelta(currentElo, opponentElo, true);
           addDelta(fam.familyId, winnerDelta * scale);
         }
       } else {
@@ -1076,25 +1082,21 @@ export class ParkDatabase {
             ? losers.reduce((sum, x) => sum + x.currentElo, 0) / losers.length
             : 1200;
 
-        for (const { fam } of winners) {
-          if (!fam) continue;
+        for (const { fam, currentElo } of winners) {
           fam.wins += 1;
-          const { winnerDelta } = computeEloDelta(fam.elo, avgLoserElo, false);
+          const { winnerDelta } = computeEloDelta(currentElo, avgLoserElo, false);
           addDelta(fam.familyId, winnerDelta * scale);
         }
-        for (const { fam } of losers) {
-          if (!fam) continue;
+        for (const { fam, currentElo } of losers) {
           fam.losses += 1;
-          const { loserDelta } = computeEloDelta(avgWinnerElo, fam.elo, false);
+          const { loserDelta } = computeEloDelta(avgWinnerElo, currentElo, false);
           addDelta(fam.familyId, loserDelta * scale);
         }
       }
 
       for (const [fid, d] of deltas.entries()) {
-        const fam = families.get(fid);
-        if (fam) {
-          fam.elo = Math.max(800, Math.round(fam.elo + d));
-        }
+        const rating = families.get(fid)?.ratings.get(game);
+        if (rating) rating.elo = Math.max(800, Math.round(rating.elo + d));
       }
     }
 
@@ -1111,7 +1113,10 @@ export class ParkDatabase {
           familyName: f.familyName,
           avatar: f.avatar,
           category: f.category,
-          elo: f.elo,
+          rank: null,
+          gameCount: f.ratings.size,
+          opponentFamilies: f.opponents.size,
+          elo: Math.round(Array.from(f.ratings.values()).reduce((sum, r) => sum + r.matches * r.elo, 0) / f.matches),
           matches: f.matches,
           wins: f.wins,
           losses: f.losses,
@@ -1124,7 +1129,17 @@ export class ParkDatabase {
           topModels,
         };
       })
-      .sort((a, b) => b.elo - a.elo || b.winRate - a.winRate || b.matches - a.matches);
+      .sort((a, b) => {
+        if (scope === 'verified' && a.matches >= MODEL_PLACEMENT_MATCHES && b.matches >= MODEL_PLACEMENT_MATCHES) {
+          return b.elo - a.elo || b.winRate - a.winRate || b.matches - a.matches;
+        }
+        return b.matches - a.matches;
+      });
+    if (scope === 'verified') {
+      rows.forEach((row, index) => {
+        if (row.matches >= MODEL_PLACEMENT_MATCHES) row.rank = index + 1;
+      });
+    }
 
     const updatedAt = Date.now();
     this.modelLeaderboardCache.set(cacheKey, {
