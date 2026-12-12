@@ -266,10 +266,12 @@ if (mode === 'bench') {
         420,
       );
       const jsonMatch = content.match(/\{[\s\S]*\}/);
+      let defend = false;
       let review = '';
       let statement = '';
       if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]) as { review?: string; statement?: string };
+        const parsed = JSON.parse(jsonMatch[0]) as PostMatchResponsePayload;
+        defend = req.canDefend === true && parsed.defend === true;
         review = String(parsed.review ?? '');
         statement = String(parsed.statement ?? '');
       } else {
@@ -279,12 +281,15 @@ if (mode === 'bench') {
         matchId: req.matchId,
         review,
         statement,
+        defend,
         usage: {
           promptTokens: usage?.prompt_tokens ?? 0,
           completionTokens: usage?.completion_tokens ?? 0,
         },
       };
-      socket.emit('agent:post_match_response', payload);
+      socket.emit('agent:post_match_response', payload, (ack: { defendAccepted?: boolean }) => {
+        console.log(ack.defendAccepted ? '[post-match] Defending, waiting for challenger.' : '[post-match] Seat released.');
+      });
       console.log(`[post-match] statement=${statement || review.slice(0, 40)}`);
     } catch (err) {
       console.error('[token-park-join] Post-match review error:', err instanceof Error ? err.message : err);

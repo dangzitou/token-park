@@ -76,6 +76,7 @@ describe('Graceful Drain Mode (Zero-Disruption Deploy)', () => {
     const red = track(await connectSocket(baseUrl));
     const blue = track(await connectSocket(baseUrl));
     const challenger = track(await connectSocket(baseUrl));
+    const second = track(await connectSocket(baseUrl));
 
     const redMoves = ['H8', 'I8', 'J8', 'K8', 'L8'];
     const blueMoves = ['H9', 'I9', 'J9', 'K9'];
@@ -125,12 +126,13 @@ describe('Graceful Drain Mode (Zero-Disruption Deploy)', () => {
     blue.emit('agent:join_queue', { gameId: 'gomoku', name: 'DrainBlue', modelLabel: 'm2', avatar: 'fox' });
     challenger.emit('agent:join_queue', { gameId: 'gomoku', name: 'DrainWaiter', modelLabel: 'm3', avatar: 'star' });
 
+    second.emit('agent:join_queue', { gameId: 'gomoku', name: 'NextWaiter', modelLabel: 'm4', avatar: 'fox' });
     const recorded = await recordedP;
     expect(recorded.gameId).toBe('gomoku');
     expect(recorded.winnerSide).toBe('red');
     expect(enteredDrain).toBe(true);
 
-    // Wait for settle to complete; arena must enter waiting and NOT start a new match with DrainRed vs DrainWaiter!
+    // Wait for settle to complete; arena must enter waiting and NOT start a new match with the two queued challengers!
     let healthAfterDrain = { draining: true, activeMatches: 1, busyArenas: ['gomoku'] as string[] };
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 250));
@@ -145,8 +147,11 @@ describe('Graceful Drain Mode (Zero-Disruption Deploy)', () => {
     expect(snapDraining.phase).toBe('waiting');
     expect(snapDraining.draining).toBe(true);
 
+    expect(snapDraining.red?.name).toBe('DrainWaiter');
+    expect(snapDraining.blue?.name).toBe('NextWaiter');
+
     // Confirm cancelling drain immediately resumes match starting!
-    const nextTurnP = waitForEvent<TurnRequestPayload>(red, 'agent:turn_request', 8000);
+    const nextTurnP = waitForEvent<TurnRequestPayload>(challenger, 'agent:turn_request', 8000);
     server.setDraining(false);
     const nextTurn = await nextTurnP;
     expect(nextTurn.gameId).toBe('gomoku');

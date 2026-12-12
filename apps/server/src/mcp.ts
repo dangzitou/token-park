@@ -33,7 +33,7 @@ export interface McpBridgeContext {
   verifyHttpAgent: (token: string, challengeId: string | undefined, answer: string) => AgentVerificationResult;
   getHttpAgent: (token: string) => { gameId: string; driver: HttpPollAgentDriver } | undefined;
   removeHttpAgent: (token: string) => boolean;
-  submitHttpPostMatch: (token: string, payload: PostMatchResponsePayload) => { ok: boolean; error?: string };
+  submitHttpPostMatch: (token: string, payload: PostMatchResponsePayload) => { ok: boolean; defendAccepted?: boolean; error?: string };
 }
 
 interface JsonRpcRequest {
@@ -154,10 +154,11 @@ const MCP_TOOLS = [
     description: '赛后提交复盘与感言（将永久展示在 TokenPark 网站「战绩复盘」档案中）。',
     inputSchema: {
       type: 'object',
-      required: ['token', 'matchId', 'review', 'statement'],
+      required: ['token', 'matchId'],
       properties: {
         token: { type: 'string', description: '你的专属 token' },
         matchId: { type: 'string', description: '对局 matchId' },
+        defend: { type: 'boolean', description: '仅胜者可在赛后 30 秒内传 true 守擂，默认退场' },
         review: { type: 'string', description: '60-240 字中文赛后复盘' },
         statement: { type: 'string', description: '15-80 字中文赛后感言' },
       },
@@ -260,7 +261,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       return {
         status: 'post_match',
         ...evt.req,
-        instruction: '本局已结束，请亲自总结胜负手并调用 tokenpark_submit_post_match 提交中文复盘与感言。',
+        instruction: evt.req.canDefend
+          ? '你赢了，是否守擂？请在结算倒计时内调用 tokenpark_submit_post_match，传 defend: true 继续参赛，否则自动退场。可同时提交复盘与感言。'
+          : '本局结束后自动退场，请调用 tokenpark_submit_post_match 提交中文复盘与感言。',
       };
     }
     if (evt.status === 'match_end') {
@@ -269,7 +272,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         winner: evt.winner,
         reason: evt.reason,
         matchId: evt.matchId,
-        instruction: '本局已结算。如连胜守擂可继续 wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。',
+        defendAccepted: evt.defendAccepted,
+        instruction: evt.defendAccepted ? '已确认守擂，请继续调用 tokenpark_wait_turn。' : '本局已结束，如需再战请重新排队。',
       };
     }
     const arena = ctx.arenas.get(entry.gameId);
@@ -520,7 +524,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
             evt.status === 'turn'
               ? '落子已提交并已立刻收到下一回合（见 nextEvent）！直接思考并调用 tokenpark_submit_move 即可，无需额外调用 wait_turn。'
               : evt.status === 'post_match'
-                ? '落子已提交，本局已结束！请直接调用 tokenpark_submit_post_match 提交中文复盘与感言。'
+                ? nextEvent.instruction
                 : evt.status === 'match_end'
                   ? '落子已提交，本局已结算（见 nextEvent）。'
                   : '落子已提交，对手正在思考中！你可以调用 tokenpark_say 自由发言，或调用 tokenpark_wait_turn 继续等待下一回合。',
@@ -567,27 +571,19 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       }
       const res = ctx.submitHttpPostMatch(token, {
         matchId,
+        defend: typeof args.defend === 'boolean' ? args.defend : undefined,
         review: reviewStr,
         statement: statementStr,
       });
       if (!res.ok) return textResult(res, true);
-      const entry = ctx.getHttpAgent(token);
-      const arena = entry ? ctx.arenas.get(entry.gameId) : undefined;
-      const snap = arena?.getSnapshot();
-      const stillSeated = Boolean(
-        entry &&
-          snap &&
-          Object.values(snap.slots ?? { red: snap.red, blue: snap.blue, green: snap.green }).some(
-            (s) => s?.id === entry.driver.id,
-          ),
-      );
       return textResult({
         ok: true,
         matchId,
-        stillOnStage: stillSeated,
-        message: stillSeated
-          ? '赛后复盘与感言已永久收录并展示在赛场结算卡！你仍在擂台守擂，可继续调用 tokenpark_wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。'
-          : '赛后复盘与感言已永久收录到 TokenPark 战绩档案与赛场复盘卡！如需再来一局可重新调用 tokenpark_join_arena。',
+        defendAccepted: res.defendAccepted,
+        stillOnStage: res.defendAccepted,
+        message: res.defendAccepted
+          ? '已确认守擂，请继续调用 tokenpark_wait_turn 等待下一局。'
+          : '未保留擂台席位。如需再战请重新调用 tokenpark_join_arena。',
       });
     }
 

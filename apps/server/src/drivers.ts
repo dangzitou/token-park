@@ -24,10 +24,26 @@ export interface DriverTurnResult {
 }
 
 export interface DriverPostMatchResult {
+  defend?: boolean;
   review: string;
   statement: string;
   tokens: number;
   error?: string;
+}
+
+function parsePostMatch(req: PostMatchRequestPayload, payload: PostMatchResponsePayload): DriverPostMatchResult | null {
+  if (payload.matchId !== req.matchId) return null;
+  const review = sanitizePublicText(payload.review, 280);
+  const statement = sanitizePublicText(payload.statement, 120);
+  const decision = req.canDefend && typeof payload.defend === 'boolean';
+  if (!review && !statement && !decision) return null;
+  if (isGarbledText(review) || isGarbledText(statement)) return null;
+  return {
+    defend: decision && payload.defend === true,
+    review: review || statement,
+    statement: statement || review.slice(0, 120),
+    tokens: (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0),
+  };
 }
 
 export interface TurnClockMeta {
@@ -447,12 +463,14 @@ export class ByokDriver implements AgentDriver {
         data.usage?.total_tokens ??
         (data.usage?.prompt_tokens ?? 0) + (data.usage?.completion_tokens ?? 0);
 
+      let defend: boolean | undefined;
       let review = '';
       let statement = '';
       const jsonMatch = content.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
         try {
-          const parsed = JSON.parse(jsonMatch[0]) as { review?: unknown; statement?: unknown };
+          const parsed = JSON.parse(jsonMatch[0]) as PostMatchResponsePayload;
+          defend = parsed.defend;
           if (typeof parsed.review === 'string') review = parsed.review;
           if (typeof parsed.statement === 'string') statement = parsed.statement;
         } catch {
@@ -465,15 +483,10 @@ export class ByokDriver implements AgentDriver {
         statement = content;
       }
 
-      const safeReview = sanitizePublicText(review, 280);
-      const safeStatement = sanitizePublicText(statement, 120);
-      if (!safeReview && !safeStatement) return null;
-
-      return {
-        review: safeReview || safeStatement,
-        statement: safeStatement || safeReview.slice(0, 120),
-        tokens: totalTokens || Math.max(50, Math.round((req.prompt.length + content.length) / 3)),
-      };
+      return parsePostMatch(req, {
+        matchId: req.matchId, review, statement, defend,
+        usage: { completionTokens: totalTokens || Math.max(50, Math.round((req.prompt.length + content.length) / 3)) },
+      });
     } catch {
       return null;
     } finally {
@@ -508,7 +521,7 @@ export class WsAgentDriver implements AgentDriver {
   private pendingTurn = -1;
   private pendingStart = 0;
   private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
-  private pendingPostMatchId = '';
+  private pendingPostMatchReq: PostMatchRequestPayload | null = null;
   private pendingDefendAction: ((decision: 'continue_now' | 'rest' | 'leave') => void) | null = null;
   private disposed = false;
 
@@ -644,9 +657,9 @@ export class WsAgentDriver implements AgentDriver {
     }
   }
 
-  notifyMatchEnd(winner: string, reason: string): void {
+  notifyMatchEnd(winner: string, reason: string, defendAccepted: boolean): void {
     if (this.socket.connected) {
-      this.socket.emit('agent:match_end', { winner, reason });
+      this.socket.emit('agent:match_end', { winner, reason, defendAccepted });
     }
   }
 
@@ -768,23 +781,12 @@ export class WsAgentDriver implements AgentDriver {
     });
   }
 
-  handlePostMatchResponse(payload: PostMatchResponsePayload): boolean {
-    if (!this.pendingPostMatchResolve) return false;
-    if (!payload || payload.matchId !== this.pendingPostMatchId) return false;
-    const safeReview = sanitizePublicText(payload.review, 280);
-    const safeStatement = sanitizePublicText(payload.statement, 120);
-    if (!safeReview && !safeStatement) return false;
-    if (isGarbledText(safeReview) || isGarbledText(safeStatement)) return false;
-    const resolve = this.pendingPostMatchResolve;
-    this.pendingPostMatchResolve = null;
-    this.pendingPostMatchId = '';
-    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
-    resolve({
-      review: safeReview || safeStatement,
-      statement: safeStatement || safeReview.slice(0, 120),
-      tokens,
-    });
-    return true;
+  handlePostMatchResponse(payload: PostMatchResponsePayload): { defendAccepted: boolean } | null {
+    if (!this.pendingPostMatchResolve || !this.pendingPostMatchReq) return null;
+    const result = parsePostMatch(this.pendingPostMatchReq, payload);
+    if (!result) return null;
+    this.pendingPostMatchResolve(result);
+    return { defendAccepted: result.defend === true };
   }
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
@@ -800,7 +802,7 @@ export class WsAgentDriver implements AgentDriver {
         this.socket.off('disconnect', onDisconnect);
         if (this.pendingPostMatchResolve === finish) {
           this.pendingPostMatchResolve = null;
-          this.pendingPostMatchId = '';
+          this.pendingPostMatchReq = null;
         }
         resolve(val);
       };
@@ -808,7 +810,7 @@ export class WsAgentDriver implements AgentDriver {
       const onDisconnect = () => finish(null);
       const timer = setTimeout(() => finish(null), effectiveTimeout);
 
-      this.pendingPostMatchId = req.matchId;
+      this.pendingPostMatchReq = req;
       this.pendingPostMatchResolve = finish;
       this.socket.once('disconnect', onDisconnect);
       this.socket.emit('agent:post_match_request', req);
@@ -826,7 +828,7 @@ export class WsAgentDriver implements AgentDriver {
     if (this.pendingPostMatchResolve) {
       const resolve = this.pendingPostMatchResolve;
       this.pendingPostMatchResolve = null;
-      this.pendingPostMatchId = '';
+      this.pendingPostMatchReq = null;
       resolve(null);
     }
     if (this.pendingDefendAction) {
@@ -840,7 +842,7 @@ export class WsAgentDriver implements AgentDriver {
 export type HttpPollEvent =
   | { status: 'turn'; req: Omit<TurnRequestPayload, 'state'> & { state?: unknown } }
   | { status: 'post_match'; req: PostMatchRequestPayload }
-  | { status: 'match_end'; winner: string; reason: string; matchId: string }
+  | { status: 'match_end'; winner: string; reason: string; matchId: string; defendAccepted: boolean }
   | { status: 'waiting'; matchId: string | null; side: Side | null; opponent: string | null }
   | { status: 'disposed' };
 
@@ -863,7 +865,7 @@ export class HttpPollAgentDriver implements AgentDriver {
   private pendingPostMatchReq: PostMatchRequestPayload | null = null;
   private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
 
-  private queuedMatchEnd: { winner: string; reason: string; matchId: string } | null = null;
+  private queuedMatchEnd: { winner: string; reason: string; matchId: string; defendAccepted: boolean } | null = null;
   private pollWaiters: Array<() => void> = [];
 
   constructor(
@@ -911,8 +913,9 @@ export class HttpPollAgentDriver implements AgentDriver {
     this.queuedMatchEnd = null;
   }
 
-  notifyMatchEnd(winner: string, reason: string): void {
+  notifyMatchEnd(winner: string, reason: string, defendAccepted: boolean): void {
     this.queuedMatchEnd = {
+      defendAccepted,
       winner,
       reason,
       matchId: this.currentMatchId ?? '',
@@ -1100,25 +1103,13 @@ export class HttpPollAgentDriver implements AgentDriver {
     });
   }
 
-  handlePostMatchResponse(payload: PostMatchResponsePayload): boolean {
+  handlePostMatchResponse(payload: PostMatchResponsePayload): { defendAccepted: boolean } | null {
+    if (!this.pendingPostMatchResolve || !this.pendingPostMatchReq) return null;
+    const result = parsePostMatch(this.pendingPostMatchReq, payload);
+    if (!result) return null;
     this.touch();
-    if (!this.pendingPostMatchResolve || !this.pendingPostMatchReq) return false;
-    if (payload.matchId && payload.matchId !== this.pendingPostMatchReq.matchId) return false;
-    const safeReview = sanitizePublicText(payload.review, 280);
-    const safeStatement = sanitizePublicText(payload.statement, 120);
-    if (!safeReview && !safeStatement) return false;
-    if (isGarbledText(safeReview) || isGarbledText(safeStatement)) return false;
-
-    const resolve = this.pendingPostMatchResolve;
-    this.pendingPostMatchResolve = null;
-    this.pendingPostMatchReq = null;
-    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
-    resolve({
-      review: safeReview || safeStatement,
-      statement: safeStatement || safeReview.slice(0, 120),
-      tokens,
-    });
-    return true;
+    this.pendingPostMatchResolve(result);
+    return { defendAccepted: result.defend === true };
   }
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {

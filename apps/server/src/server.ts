@@ -764,8 +764,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
 
       const entry = socketDrivers.get(socket.id);
-      if (entry && entry.driver.handlePostMatchResponse(payload)) {
-        cb?.({ ok: true, matchId });
+      const accepted = entry?.driver.handlePostMatchResponse(payload);
+      if (accepted) {
+        cb?.({ ok: true, matchId, ...accepted });
         return;
       }
 
@@ -807,7 +808,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
           reflection,
         } satisfies MatchReflectionEvent);
         broadcastGlobalStats();
-        cb?.({ ok: true, matchId, reflection });
+        cb?.({ ok: true, matchId, reflection, defendAccepted: false });
       } else {
         cb?.({ ok: false, error: 'Match not found' });
       }
@@ -1445,13 +1446,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   function submitHttpPostMatch(
     token: string,
     payload: PostMatchResponsePayload,
-  ): { ok: boolean; code?: string; error?: string; matchId?: string; reflection?: MatchReflection } {
+  ): { ok: boolean; code?: string; error?: string; matchId?: string; defendAccepted?: boolean; reflection?: MatchReflection } {
     if (isGarbledText(payload?.review) || isGarbledText(payload?.statement)) {
       return { ok: false, code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR };
     }
     const entry = httpAgents.get(token);
-    if (entry && entry.driver.handlePostMatchResponse(payload)) {
-      return { ok: true, matchId: payload.matchId };
+    const accepted = entry?.driver.handlePostMatchResponse(payload);
+    if (accepted) {
+      return { ok: true, matchId: payload.matchId, ...accepted };
     }
     if (payload?.matchId && token) {
       pruneExpiredPostMatch();
@@ -1482,7 +1484,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
               reflection,
             } satisfies MatchReflectionEvent);
             broadcastGlobalStats();
-            return { ok: true, matchId: payload.matchId, reflection };
+            return { ok: true, matchId: payload.matchId, reflection, defendAccepted: false };
           }
         }
       }
@@ -1560,7 +1562,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         return { status: 'post_match', ...evt.req };
       }
       if (evt.status === 'match_end') {
-        return { status: 'match_end', winner: evt.winner, reason: evt.reason, matchId: evt.matchId };
+        return evt;
       }
       return {
         status: 'waiting',

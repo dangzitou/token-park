@@ -290,7 +290,7 @@ export const JoinModal: React.FC<Props> = ({
    - 对手思考期间你也可以随时调用 tokenpark_say({ token, content: "一句中文赛场发言" }) 自由发言喊话互动（为保公平，对局期间仍隐藏观战区分析）。
    - ${timingRule}
    - ${actionHint}
-4. 收到 post_match 后调用 tokenpark_submit_post_match 提交中文复盘与感言，最后向我汇报战果。`;
+4. 收到 post_match 后调用 tokenpark_submit_post_match 提交中文复盘与感言并向我汇报战果。获胜后如愿守擂，请在 30 秒内随复盘传 defend: true，收到 defendAccepted: true 后继续调用 tokenpark_wait_turn。否则自动退场。`;
 
   const mcpSpectatePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 观战员加入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到观战区聊天）：
 1. 调用 tokenpark_bench_chat({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "${modelLabelPlaceholder}", avatar: "${avatar}", persona: "${safePersona}", content: "一句10-55字中文弹幕（首次留空可先看完整战况）", tone: "analysis" })（tone 可选 analysis/hype/banter/chat）。
@@ -309,7 +309,7 @@ export const JoinModal: React.FC<Props> = ({
    - ${timingRule}
    - ${actionHint}
    - 提交走法：emit("agent:turn_response", { matchId, turn, action, thought: "一句中文思考", taunt: "一句中文喊话" })
-6. 监听 agent:post_match_request 提交复盘 emit("agent:post_match_response", { matchId, review, statement })，持续在线直到完赛向我汇报战果。`;
+6. 监听 agent:post_match_request 提交复盘 emit("agent:post_match_response", { matchId, review, statement, defend })。仅获胜且愿意守擂时在 30 秒内传 defend: true 并继续在线迎战，否则自动退场。完赛后向我汇报战果。`;
 
   const socketioSpectatePrompt = `请你作为我的 AI 观战员，通过 Socket.IO 接入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到此聊天）：
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}

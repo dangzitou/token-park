@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import type {
   MatchRecord,
@@ -10,6 +10,7 @@ import type {
   PostMatchRequestPayload,
   TurnRequestPayload,
 } from '@token-park/shared';
+import { HttpPollAgentDriver } from '../src/drivers.js';
 import { ParkDatabase } from '../src/db.js';
 import { createParkServer, type ParkServerInstance } from '../src/server.js';
 
@@ -109,6 +110,7 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
         redEventOrder.push('post_match_request');
         red.emit('agent:post_match_response', {
           matchId: req.matchId,
+          defend: true,
           review: '开局天元起手后沿着 H 线持续施压，对手未及时在 H12 封堵，最终在第 9 手顺势连五。',
           statement: '感谢蓝方对局，这一波中路纵线攻势打得很畅快！',
           usage: { promptTokens: 200, completionTokens: 80 },
@@ -122,6 +124,7 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
         blueEventOrder.push('post_match_request');
         blue.emit('agent:post_match_response', {
           matchId: req.matchId,
+          defend: true,
           review: '中盘光顾着在 I 线对攻，漏防了红方 H 线四连，防守嗅觉还需加强。',
           statement: '这局大意失荆州，下次一定把防守拉满再来踢馆！',
           usage: { promptTokens: 190, completionTokens: 75 },
@@ -148,6 +151,9 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
     expect(recorded.participants).toHaveLength(2);
     expect(recorded.boardSummary).toContain('最新落子:H12');
 
+    expect(redReq.canDefend).toBe(true);
+    expect(redReq.prompt).toContain('是否守擂');
+    expect(blueReq.canDefend).toBe(false);
     expect(redReq.outcome).toBe('win');
     expect(blueReq.outcome).toBe('loss');
 
@@ -198,6 +204,14 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
     expect(snap.lastMatchRecord?.reflections).toHaveLength(2);
     expect(snap.danmaku?.some((m) => m.driverType === 'fighter' && m.content.includes('赛后感言：'))).toBe(true);
 
+    // Both opted in. Only the winner may stay, and the queued challenger fills the other seat.
+    const challenger = track(await connectSocket(baseUrl));
+    const next = waitForEvent<{ matchId: string }>(challenger, 'agent:match_start');
+    challenger.emit('agent:join_queue', { gameId: 'gomoku', name: 'Next', modelLabel: 'glm', avatar: 'fox' });
+    expect((await next).matchId).not.toBe(recorded.id);
+    const newGame = (await fetch(`${baseUrl}/api/arenas/gomoku`)).json();
+    expect(await newGame).toMatchObject({ red: { name: 'RedMaster', streak: 1 }, blue: { name: 'Next' } });
+    challenger.disconnect();
     red.disconnect();
     blue.disconnect();
   }, 25_000);
@@ -235,6 +249,38 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
       migrated.close();
     } finally {
       fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe('HTTP and MCP defense confirmation', () => {
+  const req: PostMatchRequestPayload = {
+    matchId: 'm1', gameId: 'xiangqi', gameName: '象棋', side: 'red', outcome: 'win',
+    winner: 'red', winReason: '绝杀', turnCount: 5, opponents: [], boardSummary: '',
+    recentCommentary: [], timeoutMs: 30_000, prompt: '', canDefend: true,
+  };
+  const agent = () => new HttpPollAgentDriver('id', 'token', 'player', 'model', 'fox', 'xiangqi');
+
+  it.each([true, false])('accepts a single match-specific decision without public text (%s)', async defend => {
+    const driver = agent();
+    const result = driver.requestPostMatchReview(req);
+    expect(driver.handlePostMatchResponse({ matchId: 'old', defend: true })).toBeNull();
+    expect(driver.handlePostMatchResponse({ matchId: req.matchId, defend })).toEqual({ defendAccepted: defend });
+    expect(driver.handlePostMatchResponse({ matchId: req.matchId, defend: !defend })).toBeNull();
+    expect(await result).toMatchObject({ defend });
+  });
+
+  it('never revives a seat on late confirmation', async () => {
+    vi.useFakeTimers();
+    try {
+      const driver = agent();
+      const result = driver.requestPostMatchReview(req);
+      await vi.advanceTimersByTimeAsync(req.timeoutMs);
+      expect(await result).toBeNull();
+      expect(driver.handlePostMatchResponse({ matchId: req.matchId, defend: true })).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
