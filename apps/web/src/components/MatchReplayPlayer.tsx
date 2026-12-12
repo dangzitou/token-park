@@ -18,13 +18,14 @@ import {
   type Side,
   type StepActionMeta,
 } from '@token-park/shared';
+import { ReplayPark } from './ReplayPark';
 import { GomokuCanvas } from './GomokuCanvas';
 import { XiangqiCanvas } from './XiangqiCanvas';
 import { KofCanvas } from './KofCanvas';
 import { TankCanvas } from './TankCanvas';
 import { DoudizhuCanvas } from './DoudizhuCanvas';
 import { WerewolfCanvas } from './WerewolfCanvas';
-import { IconClock, IconScroll, PixelAvatar } from './PixelArt';
+import { GameIcon, IconClock, IconScroll, PixelAvatar } from './PixelArt';
 
 interface Props {
   match: MatchRecord;
@@ -393,6 +394,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
     >
       <div className="px-section-head">
         <button className="px-btn subtle sm" onClick={onExit}>‹ 战报</button>
+        <GameIcon gameId={match.gameId} size={18} />
         <span className="replay-match-title">{match.gameName} · {match.participants.map(p => p.name).join(' vs ')}</span>
         <span className="px-section-title">
           {match.gameId === 'doudizhu' && <span className="replay-god-pill">上帝视角</span>}
@@ -437,7 +439,10 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
       ) : (
         <div className="replay-body">
           <div className="replay-stage-col">
-            <div className="replay-canvas-frame">{renderReplayCanvas()}</div>
+            <div className="replay-canvas-frame">
+              <ReplayPark />
+              {renderReplayCanvas()}
+            </div>
 
             <div className="replay-controls">
               <div className="replay-scrubber-row">
@@ -448,6 +453,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
                   type="range"
                   className="replay-slider" aria-label="回放进度"
                   min={0}
+                  style={{ '--played': (100 * stepIdx / Math.max(1, totalSteps)) + '%' } as React.CSSProperties}
                   max={totalSteps}
                   value={stepIdx}
                   onChange={(e) => {
