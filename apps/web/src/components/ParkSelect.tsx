@@ -167,7 +167,7 @@ export function ParkSelect({ label, options, value, onChange, variant = 'field',
               {o.group && o.group !== items[i - 1]?.group && <div className="picker-group" role="presentation">{o.group}</div>}
               <div id={id + i} role="option" aria-selected={o.value === value}
                 className={i === active ? 'picker-current' : ''} onClick={() => choose(o)}>
-                {o.icon}<span>{o.label}{editable && <small>{o.value}</small>}</span>
+                {o.icon}<span>{o.label}{editable && o.label !== o.value && <small>{o.value}</small>}</span>
               </div>
             </React.Fragment>
           ))}

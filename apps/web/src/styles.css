@@ -4977,3 +4977,9 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   .park-select input.px-input { font-size: 16px; }
   .px-select .picker-button { min-height: 40px; }
 }
+
+.byok-model-head { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); font-size: 11px; }
+.byok-model-head label { white-space: nowrap; }
+.byok-model-head span { flex: 1; }
+.byok-model-head button { flex: none; }
+.byok-warning { color: var(--wood-dark); font-size: 11px; }

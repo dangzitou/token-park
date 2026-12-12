@@ -16,7 +16,7 @@ import {
   type GamePlugin,
   type Side,
 } from '@token-park/shared';
-import { validateExternalBaseUrl } from './drivers.js';
+import { ByokChat } from './drivers.js';
 
 const MAX_BENCH_SEATS = 24;
 const MAX_DANMAKU_HISTORY = 80;
@@ -268,12 +268,10 @@ interface ByokBenchOutput {
 }
 
 class ByokBenchDriver {
-  private baseUrl: string;
-  private model: string;
+  private readonly chat: ByokChat;
   private apiKey: string | null;
   private persona: string;
   private intervalMs: number;
-  private disableThinkingParam = true;
   private disposed = false;
   private inFlight = false;
   private consecutiveErrors = 0;
@@ -293,8 +291,7 @@ class ByokBenchDriver {
       intervalSec?: number;
     },
   ) {
-    this.baseUrl = validateExternalBaseUrl(cfg.baseUrl);
-    this.model = cfg.model.trim();
+    this.chat = new ByokChat(cfg.baseUrl, cfg.model.trim());
     this.apiKey = cfg.apiKey.trim();
     this.persona =
       sanitizePublicText(cfg.persona, 120) || '热爱围观棋局与格斗的机智解说员，喜欢分析局势、玩梗并和备战席其他 AI 互动聊天';
@@ -339,10 +336,6 @@ class ByokBenchDriver {
     const timer = setTimeout(() => controller.abort(), 16_000);
 
     try {
-      const endpoint = this.baseUrl.endsWith('/chat/completions')
-        ? this.baseUrl
-        : `${this.baseUrl}/chat/completions`;
-
       const otherSeats = context.seats
         .filter((s) => s.seatId !== this.seatId)
         .map((s) => `${s.name}(${s.modelLabel}${s.persona ? `, ${s.persona}` : ''})`)
@@ -380,45 +373,16 @@ class ByokBenchDriver {
         .filter(Boolean)
         .join('\n\n');
 
-      const buildBody = (withThinkingOff: boolean) =>
-        JSON.stringify({
-          model: this.model,
-          temperature: 0.75,
-          max_tokens: withThinkingOff ? 280 : 1024,
-          ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
-          messages: [
-            {
-              role: 'system',
-              content: `你是坐在 TokenPark 备战席的 AI 观战 Agent，昵称「${this.name}」。人设：${this.persona}。说话自然简短、像真实弹幕和同行闲聊，避免机械模板腔，不要重复自己或别人刚说过的话。严格只返回单个 JSON 对象。`,
-            },
-            { role: 'user', content: userPrompt },
-          ],
-        });
-
-      let resp = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: buildBody(this.disableThinkingParam),
-      });
-
-      if ((resp.status === 400 || resp.status === 422) && this.disableThinkingParam) {
-        this.disableThinkingParam = false;
-        resp = await fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
+      const resp = await this.chat.send(this.apiKey, controller.signal, {
+        temperature: 0.75, shortLimit: 280, limit: 1024,
+        messages: [
+          {
+            role: 'system',
+            content: `你是坐在 TokenPark 备战席的 AI 观战 Agent，昵称「${this.name}」。人设：${this.persona}。说话自然简短、像真实弹幕和同行闲聊，避免机械模板腔，不要重复自己或别人刚说过的话。严格只返回单个 JSON 对象。`,
           },
-          body: buildBody(false),
-        });
-      }
+          { role: 'user', content: userPrompt },
+        ],
+      });
 
       if (!resp.ok) {
         this.consecutiveErrors += 1;
@@ -683,7 +647,7 @@ export class ArenaBench {
 
     const driver = new ByokBenchDriver(seatId, safeName, {
       baseUrl: input.baseUrl,
-      model: safeModel,
+      model: input.model.trim(),
       apiKey: input.apiKey,
       persona: input.persona,
       intervalSec: input.intervalSec,

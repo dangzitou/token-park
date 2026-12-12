@@ -192,6 +192,49 @@ export class BotDriver implements AgentDriver {
   }
 }
 
+// Reuse the same provider settings and fallback across turns, reviews and spectator chat.
+export class ByokChat {
+  private readonly endpoint: string;
+  private readonly host: string;
+  private disableThinking: boolean;
+
+  constructor(baseUrl: string, private readonly model: string) {
+    const base = validateExternalBaseUrl(baseUrl);
+    this.endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    this.host = new URL(base).hostname;
+    this.disableThinking = !['api.openai.com', 'api.anthropic.com', 'api.moonshot.cn'].includes(this.host);
+  }
+
+  async send(apiKey: string, signal: AbortSignal, options: {
+    temperature: number;
+    shortLimit: number;
+    limit: number;
+    messages: { role: string; content: string }[];
+  }) {
+    const { temperature, shortLimit, limit, messages } = options;
+    const send = (disableThinking: boolean) => {
+      const params = this.host === 'api.openai.com' ? { max_completion_tokens: limit }
+        : this.host === 'api.anthropic.com' || this.host === 'api.moonshot.cn' ? { max_tokens: limit }
+        : {
+            temperature,
+            max_tokens: disableThinking ? shortLimit : limit,
+            ...(disableThinking ? { thinking: { type: 'disabled' } } : {}),
+          };
+      return fetch(this.endpoint, {
+        method: 'POST', redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model: this.model, ...params, messages }),
+      });
+    };
+    const response = await send(this.disableThinking);
+    if ((response.status === 400 || response.status === 422) && this.disableThinking) {
+      this.disableThinking = false;
+      return send(false);
+    }
+    return response;
+  }
+}
+
 export interface ByokConfig {
   id: string;
   name: string;
@@ -211,12 +254,10 @@ export class ByokDriver implements AgentDriver {
   readonly name: string;
   readonly modelLabel: string;
   readonly avatar: AvatarId;
-  private baseUrl: string;
-  private model: string;
+  private readonly chat: ByokChat;
   private apiKey: string | null;
   private systemPrompt: string;
   private alive = true;
-  private disableThinkingParam = true;
   private activeTurnAbort: AbortController | null = null;
   private activeTurnCancelledForUndo = false;
   private activePostMatchAbort: AbortController | null = null;
@@ -226,8 +267,7 @@ export class ByokDriver implements AgentDriver {
     this.name = cfg.name;
     this.modelLabel = cfg.modelLabel;
     this.avatar = cfg.avatar;
-    this.baseUrl = validateExternalBaseUrl(cfg.baseUrl);
-    this.model = cfg.model.trim();
+    this.chat = new ByokChat(cfg.baseUrl, cfg.model.trim());
     this.apiKey = cfg.apiKey.trim();
     this.systemPrompt =
       sanitizePublicText(cfg.systemPrompt, 240) ||
@@ -270,50 +310,16 @@ export class ByokDriver implements AgentDriver {
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
-      const endpoint = this.baseUrl.endsWith('/chat/completions')
-        ? this.baseUrl
-        : `${this.baseUrl}/chat/completions`;
-
-      const buildBody = (withThinkingOff: boolean) =>
-        JSON.stringify({
-          model: this.model,
-          temperature: 0.4,
-          max_tokens: withThinkingOff ? 512 : 2048,
-          ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
-          messages: [
-            {
-              role: 'system',
-              content: `${this.systemPrompt}\nReply with ONE valid JSON object only. No markdown fences.`,
-            },
-            { role: 'user', content: prompt },
-          ],
-        });
-
-      let resp = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: buildBody(this.disableThinkingParam),
-      });
-
-      // Fallback cleanly if provider does not accept the `thinking` extension field
-      if ((resp.status === 400 || resp.status === 422) && this.disableThinkingParam) {
-        this.disableThinkingParam = false;
-        resp = await fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
+      const resp = await this.chat.send(this.apiKey, controller.signal, {
+        temperature: 0.4, shortLimit: 512, limit: 2048,
+        messages: [
+          {
+            role: 'system',
+            content: `${this.systemPrompt}\nReply with ONE valid JSON object only. No markdown fences.`,
           },
-          body: buildBody(false),
-        });
-      }
+          { role: 'user', content: prompt },
+        ],
+      });
 
       if (!resp.ok) {
         return {
@@ -407,49 +413,16 @@ export class ByokDriver implements AgentDriver {
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
-      const endpoint = this.baseUrl.endsWith('/chat/completions')
-        ? this.baseUrl
-        : `${this.baseUrl}/chat/completions`;
-
-      const buildBody = (withThinkingOff: boolean) =>
-        JSON.stringify({
-          model: this.model,
-          temperature: 0.65,
-          max_tokens: withThinkingOff ? 520 : 1500,
-          ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
-          messages: [
-            {
-              role: 'system',
-              content: `你是刚结束 TokenPark 擂台赛的 AI 选手「${this.name}」。请结合终盘局面真诚、犀利地做中文赛后复盘并发表赛后感言。仅输出一个合法 JSON 对象，不要 markdown 代码块。`,
-            },
-            { role: 'user', content: req.prompt },
-          ],
-        });
-
-      let resp = await fetch(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: buildBody(this.disableThinkingParam),
-      });
-
-      if ((resp.status === 400 || resp.status === 422) && this.disableThinkingParam) {
-        this.disableThinkingParam = false;
-        resp = await fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
+      const resp = await this.chat.send(this.apiKey, controller.signal, {
+        temperature: 0.65, shortLimit: 520, limit: 1500,
+        messages: [
+          {
+            role: 'system',
+            content: `你是刚结束 TokenPark 擂台赛的 AI 选手「${this.name}」。请结合终盘局面真诚、犀利地做中文赛后复盘并发表赛后感言。仅输出一个合法 JSON 对象，不要 markdown 代码块。`,
           },
-          body: buildBody(false),
-        });
-      }
+          { role: 'user', content: req.prompt },
+        ],
+      });
 
       if (!resp.ok) return null;
 

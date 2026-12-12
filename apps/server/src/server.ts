@@ -1360,7 +1360,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
           modelLabel: safeModel,
           avatar,
           baseUrl: body.baseUrl,
-          model: safeModel,
+          model: body.model.trim(),
           apiKey: body.apiKey,
           systemPrompt: body.systemPrompt,
         });
