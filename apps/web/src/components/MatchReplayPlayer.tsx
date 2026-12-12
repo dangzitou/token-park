@@ -29,6 +29,7 @@ import { IconClock, IconScroll, PixelAvatar } from './PixelArt';
 interface Props {
   match: MatchRecord;
   preview?: boolean;
+  onExit?: () => void;
 }
 
 const SPEEDS = [0.5, 1, 2, 4] as const;
@@ -155,10 +156,11 @@ function isWerewolfSecretAction(action: string): boolean {
   );
 }
 
-export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) => {
+export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onExit }) => {
   const [replay, setReplay] = useState<MatchReplay | null | undefined>(() => getCachedReplay(match.id));
   const [loading, setLoading] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
+  const [showLog, setShowLog] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
   const [blindView, setBlindView] = useState(false);
@@ -251,7 +253,12 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
     if (offset < 0 || offset + row.offsetHeight > list.clientHeight) {
       list.scrollTop += offset - list.clientHeight / 2;
     }
-  }, [stepIdx]);
+  }, [stepIdx, logMode, showLog]);
+
+  const actors = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (actors.current) actors.current.scrollTop = 0;
+  }, [stepIdx, showLog]);
 
   const playerNames = useMemo(() => {
     const map: Partial<Record<Side, string>> = {};
@@ -358,7 +365,8 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
   if (preview) return <>{renderReplayCanvas() ?? (loading ? '加载中…' : '查看战报')}</>;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!replay || totalSteps === 0) return;
+    if (!replay || totalSteps === 0 || e.target instanceof HTMLInputElement) return;
+    if (e.key === ' ' && e.target instanceof HTMLButtonElement) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       setPlaying(false);
@@ -378,15 +386,15 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
 
   return (
     <div
-      className="px-card history-replay-box"
+      className={`history-replay-box ${showLog ? 'with-log' : ''}`}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       aria-label="战后回放播放器"
     >
       <div className="px-section-head">
+        <button className="px-btn subtle sm" onClick={onExit}>‹ 战报</button>
+        <span className="replay-match-title">{match.gameName} · {match.participants.map(p => p.name).join(' vs ')}</span>
         <span className="px-section-title">
-          <IconScroll size={14} />
-          <span>战后逐手回放</span>
           {match.gameId === 'doudizhu' && <span className="replay-god-pill">上帝视角</span>}
           {match.gameId === 'werewolf' && (
             <span className="ww-pov-toggle" style={{ marginLeft: 4 }}>
@@ -408,13 +416,16 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
           )}
         </span>
         {replay && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#485e4c' }}>
+          <span className="replay-duration">
             <IconClock size={11} />
             <span>
               总耗时 {formatDuration(replay.startedAt, replay.finishedAt)} · 共 {totalSteps} 步
             </span>
           </span>
         )}
+        <button className="px-btn sm" aria-expanded={showLog} onClick={() => setShowLog(open => !open)}>
+          <IconScroll size={14} />{showLog ? '收起记录' : '对话与招法'}
+        </button>
       </div>
 
       {loading ? (
@@ -435,7 +446,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
                 </span>
                 <input
                   type="range"
-                  className="replay-slider"
+                  className="replay-slider" aria-label="回放进度"
                   min={0}
                   max={totalSteps}
                   value={stepIdx}
@@ -540,7 +551,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) =
                   点击「播放」或「下一步」逐手查看双方出招、对手真实战术思考与喊话（支持键盘左右方向键 / 空格）。
                 </div>
               ) : currentFrame ? (
-                <div className="replay-actor-list">
+                <div className="replay-actor-list" ref={actors}>
                   {currentFrame.kind === 'undo' && currentFrame.note && (
                     <div className="replay-undo-banner">{currentFrame.note}</div>
                   )}
