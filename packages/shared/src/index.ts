@@ -776,7 +776,7 @@ export function classifyModelFamily(
   if (/deepseek|深度求索/.test(lower)) {
     return { familyId: 'deepseek', familyName: 'DeepSeek', avatar: 'whale', category: 'llm' };
   }
-  if (/claude|anthropic|sonnet|opus|haiku/.test(lower)) {
+  if (/claude|anthropic|sonnet|opus|haiku|fable|mythos/.test(lower)) {
     return { familyId: 'claude', familyName: 'Claude', avatar: 'fox', category: 'llm' };
   }
   if (/gemini|gemma|google[-/ ]?(pro|flash|ai)/.test(lower)) {
@@ -800,16 +800,19 @@ export function classifyModelFamily(
   if (/minimax|abab|hailuo|海螺/.test(lower)) {
     return { familyId: 'minimax', familyName: 'MiniMax', avatar: 'minimax', category: 'llm' };
   }
+  if (/stepfun|\bstep[-_ ]?\d|阶跃|跃问/.test(lower)) {
+    return { familyId: 'stepfun', familyName: '阶跃星辰 StepFun', avatar: 'wizard', category: 'llm' };
+  }
   if (/qwen|qwq|tongyi|千问|通义/.test(lower)) {
     return { familyId: 'qwen', familyName: '通义 Qwen', avatar: 'qwen', category: 'llm' };
   }
-  if (/hunyuan|yuanbao|\bhy\b|tencent|混元|元宝/.test(lower)) {
+  if (/hunyuan|yuanbao|\bhy\d*\b|tencent|混元|元宝/.test(lower)) {
     return { familyId: 'hunyuan', familyName: '腾讯混元', avatar: 'yuanbao', category: 'llm' };
   }
-  if (/mistral|mixtral|codestral/.test(lower)) {
+  if (/mistral|mixtral|codestral|devstral/.test(lower)) {
     return { familyId: 'mistral', familyName: 'Mistral', avatar: 'mistral', category: 'llm' };
   }
-  if (/llama|meta[-/ ]?ai/.test(lower)) {
+  if (/llama|meta[-/ ]?(ai|muse)|\bmuse[-_ ]?(spark|glimmer)\b/.test(lower)) {
     return { familyId: 'llama', familyName: 'Meta Llama', avatar: 'meta', category: 'llm' };
   }
   if (/perplexity|sonar/.test(lower)) {

@@ -1067,6 +1067,7 @@ canvas {
 }
 
 .px-input,
+.px-select,
 .px-textarea {
   width: 100%;
   padding: 7px 9px;
@@ -1077,11 +1078,35 @@ canvas {
   color: var(--ink);
 }
 
+.px-select {
+  cursor: pointer;
+}
+
 .px-input:focus,
+.px-select:focus,
 .px-textarea:focus {
   outline: none;
   background: #ffffff;
   box-shadow: 0 0 0 2px var(--gold);
+}
+
+.protocol-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.protocol-row-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.protocol-row-btns {
+  display: flex;
+  gap: 6px;
+  flex: 1;
 }
 
 .avatar-picker {
@@ -3742,6 +3767,7 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   }
 
   .px-input,
+  .px-select,
   .px-textarea {
     font-size: 14px;
     padding: 6px 8px;
