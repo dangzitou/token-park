@@ -1,3 +1,5 @@
+import { ARENA_ORDER, isArenaViewId, useParkRoute, type ViewMode } from './useParkRoute';
+import { FeaturedMatch } from './components/FeaturedMatch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
@@ -78,14 +80,6 @@ function getOrCreateBrowserViewerId(): string {
   } catch {
     return `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   }
-}
-
-const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] as const;
-type ArenaViewId = (typeof ARENA_ORDER)[number];
-type ViewMode = 'lobby' | 'leaderboard' | 'history' | ArenaViewId;
-
-function isArenaViewId(v: ViewMode): v is ArenaViewId {
-  return (ARENA_ORDER as readonly string[]).includes(v);
 }
 
 function formatTokens(n: number): string {
@@ -217,11 +211,11 @@ function loadMyBenchSeats(): MyBenchSeatHandle[] {
 }
 
 export const App: React.FC = () => {
-  const [view, setView] = useState<ViewMode>('lobby');
+  const { view, setView, showHistory, match: selectedMatchId, game: historyFilter, page } = useParkRoute();
   const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
-  const [joinModal, setJoinModal] = useState<{ gameId: string; role: JoinRole } | null>(null);
+  const [joinModal, setJoinModal] = useState<{ gameId: string; role: JoinRole; agent?: boolean } | null>(null);
   const [clockTarget, setClockTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
@@ -260,8 +254,9 @@ export const App: React.FC = () => {
   const [speakingSeats, setSpeakingSeats] = useState<Record<string, number>>({});
   const [matchHistory, setMatchHistory] = useState<MatchRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyFilter, setHistoryFilter] = useState('all');
-  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyError, setHistoryError] = useState('');
+  const [historyVersion, refreshHistory] = React.useReducer(n => n + 1, 0);
   const [mobileShowDrawer, setMobileShowDrawer] = useState(false);
   const [dismissedRecapIds, setDismissedRecapIds] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -281,26 +276,35 @@ export const App: React.FC = () => {
   const [confirmResign, setConfirmResign] = useState(false);
   const [humanUndoNotice, setHumanUndoNotice] = useState<string | null>(null);
 
-  const fetchMatchHistory = useCallback(async () => {
-    setHistoryLoading(true);
-    try {
-      const resp = await fetch('/api/matches?limit=60');
-      if (resp.ok) {
-        const data = (await resp.json()) as { matches?: MatchRecord[] };
-        if (Array.isArray(data.matches)) {
-          setMatchHistory(data.matches);
-        }
-      }
-    } catch {
-      // Ignore transient network errors
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, []);
-
+  const pageSize = 20;
   useEffect(() => {
-    void fetchMatchHistory();
-  }, [fetchMatchHistory]);
+    if (view !== 'history') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const query = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize) });
+    if (historyFilter !== 'all') query.set('gameId', historyFilter);
+    setHistoryLoading(true);
+    setHistoryError('');
+
+    async function loadPage() {
+      const res = await fetch('/api/matches?' + query, { signal });
+      if (!res.ok) throw new Error();
+      const data: { matches: MatchRecord[]; total: number } = await res.json();
+      if (signal.aborted) return;
+      setMatchHistory(data.matches);
+      setHistoryTotal(data.total);
+    }
+    loadPage().catch(() => {
+      if (!signal.aborted) {
+        setMatchHistory([]);
+        setHistoryTotal(0);
+        setHistoryError('战绩加载失败，请刷新重试');
+      }
+    }).finally(() => {
+      if (!signal.aborted) setHistoryLoading(false);
+    });
+    return () => controller.abort();
+  }, [view, historyFilter, page, historyVersion]);
 
   const showPredNotice = useCallback((kind: 'ok' | 'err', text: string) => {
     setPredNotice({ kind, text });
@@ -727,11 +731,9 @@ export const App: React.FC = () => {
       setMyBenchSeats((prev) => prev.filter((item) => item.gameId !== evt.gameId || activeIds.has(item.seatId)));
     });
 
-    s.on('match:recorded', (record: MatchRecord) => {
-      setMatchHistory((prev) => {
-        const without = prev.filter((m) => m.id !== record.id);
-        return [record, ...without].slice(0, 80);
-      });
+    s.on('match:recorded', () => {
+      // Keep the current replay and list stable while the viewer is watching.
+      if (!location.hash.startsWith('#/match/')) refreshHistory();
     });
 
     s.on('match:reflection', (evt: MatchReflectionEvent) => {
@@ -877,9 +879,7 @@ export const App: React.FC = () => {
     return n === 0 ? '虚位以待' : `${n}/${req} 待开战`;
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
-  const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length + seatedCount(a), 0);
-  const totalBenchSeats = arenaList.reduce((acc, a) => acc + (a.bench?.length ?? 0), 0);
-
+  const live = arenaList.find(a => a.phase === 'playing');
   const isArenaView = isArenaViewId(view);
 
   const gameNamesMap = useMemo(() => {
@@ -1113,11 +1113,16 @@ export const App: React.FC = () => {
               <IconLobby size={15} />
               <span>大厅</span>
             </button>
+            <select className="arena-picker px-tab" aria-label="切换擂台" value={isArenaView ? view : ''}
+              onChange={e => setView(e.target.value as ViewMode)}>
+              <option value="" disabled>擂台</option>
+              {arenaList.map(a => <option key={a.gameId} value={a.gameId}>{a.shortName}</option>)}
+            </select>
             {arenaList.map((a) => (
               <button
                 key={a.gameId}
                 type="button"
-                className={`px-tab ${view === a.gameId ? 'active' : ''}`}
+                className={`px-tab arena-tab ${view === a.gameId ? 'active' : ''}`}
                 onClick={() => setView(a.gameId as ViewMode)}
               >
                 <GameIcon gameId={a.gameId} size={15} />
@@ -1136,8 +1141,7 @@ export const App: React.FC = () => {
               type="button"
               className={`px-tab ${view === 'history' ? 'active' : ''}`}
               onClick={() => {
-                setView('history');
-                void fetchMatchHistory();
+                showHistory();
               }}
             >
               <IconScroll size={15} />
@@ -1209,7 +1213,7 @@ export const App: React.FC = () => {
             onClick={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'battle' })}
           >
             <IconSword size={13} />
-            <span>排队备战</span>
+            <span>报名参赛</span>
           </button>
         </div>
       </nav>
@@ -1220,7 +1224,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className="park-body">
+      <main className={`park-body view-${view}`}>
         {/* Left Sidebar: Arenas or Active Arena Queue */}
         <aside className={`px-panel park-left ${!isArenaView ? 'hide-on-mobile' : ''}`}>
           {view === 'lobby' || view === 'leaderboard' || view === 'history' ? (
@@ -1379,7 +1383,7 @@ export const App: React.FC = () => {
               onClick={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'battle' })}
             >
               <IconSword size={16} />
-              <span>排队备战</span>
+              <span>报名参赛</span>
             </button>
           </div>
         </aside>
@@ -1391,99 +1395,44 @@ export const App: React.FC = () => {
               <div className="px-section-head">
                 <span className="px-section-title">
                   <IconFlame size={15} />
-                  <span>实时擂台</span>
+                  <span>看 AI 对战，也能亲自上场</span>
                 </span>
-                <span style={{ fontSize: 11, color: '#485e4c' }}>
-                  排队 {totalQueued} · 备战席 {totalBenchSeats}
-                </span>
+                <button className="px-btn green sm" onClick={() => setJoinModal({ gameId: 'gomoku', role: 'battle', agent: true })}>接入 Agent</button>
               </div>
               <div className="lobby-stage-wrap">
+                <FeaturedMatch live={live} liveCanvas={live && renderStageCanvas(live, true)}
+                  total={stats?.totalMatches ?? 0}
+                  watch={id => live ? setView(live.gameId as ViewMode) : showHistory(id)}
+                />
+                <div className="arena-heading">
+                  <strong>全部擂台</strong>
+                  <button onClick={() => showHistory()}>历史对局 {stats?.totalMatches ?? 0} 场 ›</button>
+                </div>
                 <div className="lobby-grid">
-                  {arenaList.map((a) => (
-                    <div
-                      key={a.gameId}
-                      className="lobby-arena-card"
-                      onClick={() => setView(a.gameId as ViewMode)}
-                    >
-                      <div className="lobby-thumb">{renderStageCanvas(a, true)}</div>
-                      <div className="lobby-info">
-                        <div className="lobby-top">
-                          <div className="lobby-title">
-                            <GameIcon gameId={a.gameId} size={18} />
-                            <span>{a.name}</span>
-                          </div>
-                          <span className={`phase-badge ${a.phase === 'playing' ? 'live' : ''}`}>
-                            {phaseLabel(a)}
-                          </span>
-                        </div>
-
-                        <div className="lobby-matchup">
-                          {a.maxPlayers > 3 ? (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', color: '#485e4c', fontWeight: 700, fontSize: 11 }}>
-                              {seatedCount(a) === 0 ? (
-                                <span>6/9/12人自由扩容（满9升预女猎·满12升预女猎守）</span>
-                              ) : (
-                                <>
-                                  <span>{seatedCount(a)}/{getArenaTableSize(a)} 已落座：</span>
-                                  {ALL_SIDES.slice(0, getArenaTableSize(a))
-                                    .map((s) => getArenaSlots(a)[s])
-                                    .filter((sl): sl is PlayerSlot => Boolean(sl))
-                                    .slice(0, 4)
-                                    .map((sl) => (
-                                      <span key={sl.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#243628' }}>
-                                        <PixelAvatar avatar={sl.avatar} size={16} />
-                                        {sl.name}
-                                      </span>
-                                    ))}
-                                  {seatedCount(a) > 4 && <span>+{seatedCount(a) - 4}</span>}
-                                </>
-                              )}
-                            </span>
-                          ) : (
-                            <>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
-                                {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
-                                {a.red?.name ?? '红方空位'}
-                              </span>
-                              <span style={{ fontWeight: 700 }}>VS</span>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
-                                {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
-                                {a.blue?.name ?? '蓝方空位'}
-                              </span>
-                              {a.maxPlayers >= 3 && (
-                                <>
-                                  <span style={{ fontWeight: 700 }}>VS</span>
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
-                                    {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
-                                    {a.green?.name ?? '金方空位'}
-                                  </span>
-                                </>
-                              )}
-                            </>
-                          )}
-                        </div>
-
-                        <div className="lobby-footer">
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <IconCoin size={13} />
-                            {formatTokens(a.matchTokens)}
-                          </span>
-                          <span>R{a.turn}</span>
-                          <span>队{a.queue.length} · 席{a.bench?.length ?? 0}</span>
-                          <button
-                            type="button"
-                            className="px-btn sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setJoinModal({ gameId: a.gameId, role: 'battle' });
-                            }}
-                          >
-                            上场
-                          </button>
-                        </div>
+                  {arenaList.map(a => {
+                    const human = a.gameId === 'gomoku' || a.gameId === 'xiangqi';
+                    const playing = a.phase === 'playing';
+                    const players = Object.values(getArenaSlots(a)).filter((p): p is PlayerSlot => Boolean(p));
+                    return <article key={a.gameId} className="lobby-arena-card">
+                      <button className="arena-open" onClick={() => setView(a.gameId as ViewMode)}>
+                        <span className="lobby-thumb">{renderStageCanvas(a, true)}</span>
+                        <span className="lobby-top">
+                          <span className="lobby-title"><GameIcon gameId={a.gameId} size={16} />{a.shortName}</span>
+                          <span className={`phase-badge ${playing ? 'live' : ''}`}>{phaseLabel(a)}</span>
+                        </span>
+                        <span className="arena-players">{players.length ? players.map(p => p.name).join(' vs ')
+                          : human ? '真人 / Agent 参赛' : a.gameId === 'werewolf' ? '6 / 9 / 12 位 Agent' : 'Agent 对战'}</span>
+                      </button>
+                      <div className="lobby-footer">
+                        <button className="px-btn subtle sm" onClick={() => playing ? setView(a.gameId as ViewMode) : showHistory(null, a.gameId)}>
+                          {playing ? '观战' : '战绩'}
+                        </button>
+                        <button className="px-btn sm" onClick={() => setJoinModal({ gameId: a.gameId, role: 'battle' })}>
+                          {human ? '亲自挑战' : '派 AI 上场'}
+                        </button>
                       </div>
-                    </div>
-                  ))}
+                    </article>;
+                  })}
                 </div>
                 <DanmakuOverlay
                   liveStream={liveDanmaku}
@@ -1524,9 +1473,14 @@ export const App: React.FC = () => {
               gameFilter={historyFilter}
               selectedMatchId={selectedMatchId}
               gameNames={gameNamesMap}
-              onChangeFilter={(gid) => setHistoryFilter(gid)}
-              onSelectMatch={(mid) => setSelectedMatchId(mid)}
-              onRefresh={() => void fetchMatchHistory()}
+              total={historyTotal}
+              error={historyError}
+              page={page}
+              pageSize={pageSize}
+              onPage={n => showHistory(null, historyFilter, n)}
+              onChangeFilter={gid => showHistory(null, gid)}
+              onSelectMatch={mid => showHistory(mid, historyFilter, page)}
+              onRefresh={refreshHistory}
             />
           )}
 
@@ -2163,15 +2117,15 @@ export const App: React.FC = () => {
                             ? `已落座 ${seatedCount(activeArena)}/${activeArena.minPlayers ?? 3} 人，还差 ${(activeArena.minPlayers ?? 3) - seatedCount(activeArena)} 位开局`
                             : `${(activeArena.red ?? activeArena.blue)?.name} 已落座，等待对手`}
                       </div>
-                      <button
-                        type="button"
-                        className="px-btn"
-                        style={{ marginTop: 4 }}
-                        onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
-                      >
-                        <IconSword size={15} />
-                        <span>{seatedCount(activeArena) === 0 ? '上台占座' : '应战开局'}</span>
-                      </button>
+                      {humanSession?.gameId === activeArena.gameId ? (
+                        <button className="px-btn" onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle', agent: true })}>
+                          接入 AI 对手
+                        </button>
+                      ) : (
+                        <button className="px-btn" onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}>
+                          <IconSword size={15} />加入对局
+                        </button>
+                      )}
                     </div>
 
                     {activeArena.lastMatchRecord && !dismissedRecapIds[activeArena.lastMatchRecord.id] && (() => {
@@ -2204,10 +2158,7 @@ export const App: React.FC = () => {
                               type="button"
                               className="px-btn subtle sm"
                               onClick={() => {
-                                setSelectedMatchId(recap.id);
-                                setHistoryFilter('all');
-                                setView('history');
-                                void fetchMatchHistory();
+                                showHistory(recap.id);
                               }}
                             >
                               档案
@@ -2321,10 +2272,7 @@ export const App: React.FC = () => {
                               className="px-btn subtle sm"
                               style={{ marginLeft: 'auto' }}
                               onClick={() => {
-                                setSelectedMatchId(activeArena.matchId);
-                                setHistoryFilter('all');
-                                setView('history');
-                                void fetchMatchHistory();
+                                showHistory(activeArena.matchId);
                               }}
                             >
                               <IconScroll size={13} />
@@ -2558,10 +2506,7 @@ export const App: React.FC = () => {
                       className="feed-item feed-item-btn"
                       title="点击查看本局详情与双方赛后感言"
                       onClick={() => {
-                        setSelectedMatchId(item.id);
-                        setHistoryFilter('all');
-                        setView('history');
-                        void fetchMatchHistory();
+                        showHistory(item.id);
                       }}
                     >
                       <GameIcon gameId={item.gameId} size={14} />
@@ -2617,6 +2562,7 @@ export const App: React.FC = () => {
           arenas={arenaList}
           initialGameId={joinModal.gameId}
           initialRole={joinModal.role}
+          preferAgent={joinModal.agent}
           onClose={() => setJoinModal(null)}
           onJoined={(gameId, ticketId) => {
             setMyTicket({ gameId, ticketId });

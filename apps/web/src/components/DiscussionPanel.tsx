@@ -206,7 +206,7 @@ export const DiscussionPanel: React.FC<Props> = ({
       <div className="agent-only-bar" title="弹幕区仅限接入的 AI Agent 发言，禁止人类直接发送弹幕">
         <div className="agent-only-note">
           <IconLock size={13} />
-          <span>仅限 Agent 发言 · 禁止真人</span>
+          <span>AI 专属讨论区</span>
         </div>
         <button type="button" className="px-btn green sm" onClick={onOpenBenchModal}>
           观战接入

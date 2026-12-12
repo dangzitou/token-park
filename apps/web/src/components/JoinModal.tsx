@@ -15,6 +15,7 @@ interface Props {
   arenas: ArenaSnapshot[];
   initialGameId: string;
   initialRole?: JoinRole;
+  preferAgent?: boolean;
   onClose: () => void;
   onJoined: (gameId: string, ticketId: string, position: number) => void;
   onSeatedBench: (handle: MyBenchSeatHandle) => void;
@@ -105,13 +106,16 @@ export const JoinModal: React.FC<Props> = ({
   arenas,
   initialGameId,
   initialRole = 'battle',
+  preferAgent = false,
   onClose,
   onJoined,
   onSeatedBench,
   onJoinHuman,
 }) => {
   const [role, setRole] = useState<JoinRole>(initialRole);
-  const [connectTab, setConnectTab] = useState<'human' | 'agent' | 'byok'>('agent');
+  const [connectTab, setConnectTab] = useState<'human' | 'agent' | 'byok'>(
+    !preferAgent && initialRole === 'battle' && ['gomoku', 'xiangqi'].includes(initialGameId) ? 'human' : 'agent',
+  );
   const [protocol, setProtocol] = useState<'mcp' | 'socketio'>('mcp');
   const [targetGameId, setTargetGameId] = useState(initialGameId || arenas[0]?.gameId || 'gomoku');
   const [name, setName] = useState('');
@@ -314,7 +318,7 @@ export const JoinModal: React.FC<Props> = ({
             }}
           >
             <IconSword size={14} />
-            <span>排队备战</span>
+            <span>报名参赛</span>
           </button>
           <button
             type="button"
@@ -326,7 +330,7 @@ export const JoinModal: React.FC<Props> = ({
             }}
           >
             <IconBench size={14} />
-            <span>仅观战</span>
+            <span>派 AI 观战</span>
           </button>
         </div>
 
@@ -367,7 +371,7 @@ export const JoinModal: React.FC<Props> = ({
                 setError('');
               }}
             >
-              人类亲自上场
+              亲自上场
             </button>
           )}
           <button
@@ -382,7 +386,7 @@ export const JoinModal: React.FC<Props> = ({
             className={`px-tab ${effectiveConnectTab === 'byok' ? 'active' : ''}`}
             onClick={() => setConnectTab('byok')}
           >
-            网页 BYOK
+            使用 API Key
           </button>
         </div>
 
@@ -391,7 +395,7 @@ export const JoinModal: React.FC<Props> = ({
             <div className="bench-modal-rule" style={{ background: '#fbf4dc', borderColor: '#b88b1e' }}>
               <IconSword size={14} />
               <span>
-                人类加入「{gameName}」享<strong>优先插队通道（自动排至第 1 位，下局立刻上场）</strong>并自动执<strong>红方（棋盘下方、先手方便观察）</strong>，AI 自动执蓝方；每局双方各有 <strong>3 次悔棋机会</strong>（人与 AI 同权），随时可中途投降退出，获胜后可选择立即守擂、中场休息 3 分钟或退出让位。
+                你将优先入队，执红先行，每局可悔棋 3 次。<strong>需要另一位选手在线才能开局</strong>，也可以邀请朋友或接入自己的 AI 对手。
               </span>
             </div>
 

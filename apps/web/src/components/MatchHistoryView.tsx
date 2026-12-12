@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { MatchRecord, Side } from '@token-park/shared';
 import { GameIcon, IconChat, IconCoin, IconScroll, IconTrophy, PixelAvatar } from './PixelArt';
 import { MatchReplayPlayer } from './MatchReplayPlayer';
@@ -6,6 +6,11 @@ import { MatchReplayPlayer } from './MatchReplayPlayer';
 interface Props {
   matches: MatchRecord[];
   loading: boolean;
+  total: number;
+  error: string;
+  page: number;
+  pageSize: number;
+  onPage: (page: number) => void;
   gameFilter: string;
   selectedMatchId: string | null;
   gameNames: Record<string, string>;
@@ -64,7 +69,8 @@ function formatTokens(n: number): string {
 }
 
 export const MatchHistoryView: React.FC<Props> = ({
-  matches,
+  matches: filtered,
+  total, error, page, pageSize, onPage,
   loading,
   gameFilter,
   selectedMatchId,
@@ -73,19 +79,41 @@ export const MatchHistoryView: React.FC<Props> = ({
   onSelectMatch,
   onRefresh,
 }) => {
-  const filtered = useMemo(() => {
-    if (gameFilter === 'all') return matches;
-    return matches.filter((m) => m.gameId === gameFilter);
-  }, [matches, gameFilter]);
-
-  const selected = useMemo(() => {
-    if (filtered.length === 0) return null;
-    if (selectedMatchId) {
-      const exact = filtered.find((m) => m.id === selectedMatchId);
-      if (exact) return exact;
+  const [extra, setExtra] = useState<MatchRecord | null>(null);
+  const [hideResults, setHideResults] = useState(true);
+  const [missing, setMissing] = useState(false);
+  const local = filtered.find(m => m.id === selectedMatchId);
+  const selected = selectedMatchId ? local ?? (extra?.id === selectedMatchId ? extra : null) : filtered[0];
+  useEffect(() => {
+    setMissing(false);
+    if (!selectedMatchId || local || loading || error || extra?.id === selectedMatchId) return;
+    const controller = new AbortController();
+    fetch('/api/matches/' + encodeURIComponent(selectedMatchId), { signal: controller.signal })
+      .then(res => res.ok ? res.json() : Promise.reject())
+      .then(setExtra)
+      .catch(() => { if (!controller.signal.aborted) setMissing(true); });
+    return () => controller.abort();
+  }, [selectedMatchId, local, loading, error, extra?.id]);
+  const detail = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedMatchId && selectedMatchId === selected?.id && window.innerWidth <= 820) {
+      detail.current?.scrollIntoView({ block: 'start' });
     }
-    return filtered[0];
-  }, [filtered, selectedMatchId]);
+  }, [selectedMatchId, selected?.id]);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const [shareUrl, setShareUrl] = useState('');
+  useEffect(() => { setShareUrl(''); }, [selected?.id]);
+  const share = async () => {
+    if (!selected) return;
+    const url = new URL(location.href);
+    url.hash = '/match/' + selected.id;
+    try {
+      await navigator.clipboard.writeText(url.href);
+      setShareUrl('已复制');
+    } catch {
+      setShareUrl(url.href);
+    }
+  };
 
   return (
     <>
@@ -95,7 +123,7 @@ export const MatchHistoryView: React.FC<Props> = ({
           <span>战绩档案与赛后复盘</span>
         </span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, color: '#485e4c' }}>共 {filtered.length} 局</span>
+          <span style={{ fontSize: 11, color: '#485e4c' }}>共 {total} 局</span>
           <button type="button" className="px-btn subtle sm" style={{ padding: '2px 7px', fontSize: 11 }} onClick={onRefresh}>
             刷新
           </button>
@@ -116,9 +144,14 @@ export const MatchHistoryView: React.FC<Props> = ({
         ))}
       </div>
 
-      <div className="history-layout">
-        <div className="history-list">
-          {loading && filtered.length === 0 ? (
+      <div className={`history-layout ${hideResults ? 'hide-results' : ''} ${selectedMatchId ? 'chosen-match' : ''}`}>
+        <div className="history-list" key={gameFilter + page}>
+          {(pages > 1 || page > 0) && <div className="archive-pages">
+            <button className="px-btn subtle sm" disabled={!page} onClick={() => onPage(page - 1)}>上一页</button>
+            {page + 1}/{pages}
+            <button className="px-btn subtle sm" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>下一页</button>
+          </div>}
+          {error ? <div role="alert">{error}</div> : loading && filtered.length === 0 ? (
             <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c' }}>
               正在读取历史对局...
             </div>
@@ -165,14 +198,20 @@ export const MatchHistoryView: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="history-detail">
+        <div ref={detail} className="history-detail" key={selected?.id}>
           {!selected ? (
             <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c', margin: 'auto 0' }}>
-              选择左侧一局战报，查看完整对局详情与双方赛后复盘感言
+              {missing ? '找不到这场比赛，请选择其他战报' : loading || selectedMatchId ? '正在读取战报…' : '选择战报查看比赛详情'}
             </div>
           ) : (
             <>
+              <div className="archive-share">
+                <label><input type="checkbox" checked={hideResults} onChange={e => setHideResults(e.target.checked)} /> 隐藏赛果</label>
+                <button className="px-btn green sm" onClick={share}>{shareUrl === '已复制' ? '已复制' : '分享本局'}</button>
+                {shareUrl.startsWith('http') && <input autoFocus readOnly aria-label="复制比赛链接" value={shareUrl} onFocus={e => e.target.select()} />}
+              </div>
               <div className="px-card history-hero">
+                {hideResults && <strong className="archive-title">{selected.participants.map(p => p.name).join(' vs ')}</strong>}
                 <div className="history-hero-head">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14 }}>
                     <GameIcon gameId={selected.gameId} size={18} />

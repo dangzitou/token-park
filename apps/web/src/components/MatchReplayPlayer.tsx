@@ -28,6 +28,7 @@ import { IconClock, IconScroll, PixelAvatar } from './PixelArt';
 
 interface Props {
   match: MatchRecord;
+  preview?: boolean;
 }
 
 const SPEEDS = [0.5, 1, 2, 4] as const;
@@ -154,7 +155,7 @@ function isWerewolfSecretAction(action: string): boolean {
   );
 }
 
-export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
+export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false }) => {
   const [replay, setReplay] = useState<MatchReplay | null | undefined>(() => getCachedReplay(match.id));
   const [loading, setLoading] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
@@ -217,6 +218,12 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
   const totalSteps = replay?.frames.length ?? 0;
 
   useEffect(() => {
+    if (preview && totalSteps && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const timer = window.setInterval(() => {
+        if (!document.hidden) setStepIdx(i => (i + 1) % (totalSteps + 1));
+      }, 950);
+      return () => window.clearInterval(timer);
+    }
     if (!playing || !replay || totalSteps === 0) return;
     if (stepIdx >= totalSteps) {
       setPlaying(false);
@@ -234,10 +241,16 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
       });
     }, intervalMs);
     return () => window.clearTimeout(timer);
-  }, [playing, stepIdx, totalSteps, speed, replay]);
+  }, [playing, stepIdx, totalSteps, speed, replay, preview]);
 
   useEffect(() => {
-    activeLogRef.current?.scrollIntoView({ block: 'nearest' });
+    const row = activeLogRef.current;
+    const list = row?.parentElement;
+    if (!row || !list) return;
+    const offset = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset < 0 || offset + row.offsetHeight > list.clientHeight) {
+      list.scrollTop += offset - list.clientHeight / 2;
+    }
   }, [stepIdx]);
 
   const playerNames = useMemo(() => {
@@ -341,6 +354,8 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match }) => {
     }
     return null;
   };
+
+  if (preview) return <>{renderReplayCanvas() ?? (loading ? '加载中…' : '查看战报')}</>;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!replay || totalSteps === 0) return;
