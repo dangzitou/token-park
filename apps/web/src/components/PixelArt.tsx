@@ -7,11 +7,11 @@ interface IconProps {
   className?: string;
 }
 
-export const PixelParkBanner: React.FC = () => (
+export const PixelParkBanner: React.FC<{ backdrop?: boolean }> = ({ backdrop = false }) => (
   <svg
     className="park-banner-svg"
     viewBox="0 0 640 84"
-    preserveAspectRatio="xMidYMid slice"
+    preserveAspectRatio={backdrop ? 'none' : 'xMidYMid slice'}
     aria-label="TokenPark Pixel Scenery"
   >
     {/* Sky Bands */}
@@ -29,6 +29,11 @@ export const PixelParkBanner: React.FC = () => (
       <rect x="526" y="8" width="18" height="4" />
     </g>
 
+    {backdrop && <g fill="#f7fbff">
+      <path d="M22 20h8v-5h18v5h7v6H22zM572 8h6V4h16v4h8v5h-30z" />
+      <path fill="#4e6f8c" d="M22 50L80 10L138 50Z M448 50L500 16L552 50Z" />
+      <path d="M54 28L80 10L106 28L94 26L87 30L78 24L70 30L65 26Z M479 30L500 16L521 30L512 28L507 32L500 26L494 31L488 28Z" />
+    </g>}
     {/* Snow Mountain */}
     <polygon points="240,56 300,14 360,56" fill="#4e6f8c" />
     <polygon points="274,32 300,14 326,32 316,35 308,29 300,35 290,29 282,35" fill="#f3f8fc" />
@@ -47,7 +52,7 @@ export const PixelParkBanner: React.FC = () => (
     <polygon points="296,58 308,58 326,84 280,84" fill="#dfb984" />
 
     {/* Left Pine Trees */}
-    {[146, 174, 206, 232].map((x, idx) => (
+    {(backdrop ? [10, 36, 108, 132, 206] : [146, 174, 206, 232]).map((x, idx) => (
       <g key={x} transform={`translate(${x}, ${idx % 2 === 0 ? 34 : 40})`}>
         <rect x="8" y="20" width="6" height="10" fill="#694225" />
         <rect x="2" y="12" width="18" height="10" fill="#2c6334" />
@@ -57,7 +62,7 @@ export const PixelParkBanner: React.FC = () => (
     ))}
 
     {/* Right Pine Trees */}
-    {[542, 574, 604].map((x, idx) => (
+    {(backdrop ? [492, 508, 610] : [542, 574, 604]).map((x, idx) => (
       <g key={x} transform={`translate(${x}, ${idx % 2 === 0 ? 32 : 38})`}>
         <rect x="8" y="22" width="6" height="10" fill="#694225" />
         <rect x="1" y="13" width="20" height="11" fill="#2c6334" />
@@ -67,7 +72,7 @@ export const PixelParkBanner: React.FC = () => (
     ))}
 
     {/* Red-Roofed Pixel Arena Pavilion (Right-Center) */}
-    <g transform="translate(420, 22)">
+    <g transform={backdrop ? 'translate(528, 27) scale(.78)' : 'translate(420, 22)'}>
       {/* Roof */}
       <rect x="4" y="2" width="88" height="6" fill="#b83b32" />
       <rect x="0" y="8" width="96" height="12" fill="#d64a3e" />
