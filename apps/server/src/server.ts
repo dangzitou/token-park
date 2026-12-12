@@ -368,6 +368,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       stats: getGlobalStats(),
     });
 
+    socket.on('werewolf:set_size', (size: unknown, ack: unknown) => {
+      if (typeof ack !== 'function') return;
+      const viewer = humanViewers.get(socket.id);
+      const arena = arenas.get('werewolf');
+      if (!arena || viewer?.activeArena !== 'werewolf') return ack('请先进入狼人杀擂台');
+      ack(arena.setTableSize(viewer.viewerKey, size));
+    });
+
     socket.on('watch:arena', (gameId: string) => {
       for (const r of socket.rooms) {
         if (r.startsWith('arena:')) socket.leave(r);

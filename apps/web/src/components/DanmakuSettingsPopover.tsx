@@ -14,6 +14,7 @@ export interface DanmakuSettingsPopoverProps {
   onUpdatePrefs: (patch: Partial<DanmakuPrefs>) => void;
   onResetPrefs: () => void;
   onClose: () => void;
+  onTableSettings?: () => void;
 }
 
 const OPACITY_OPTIONS: readonly { label: string; value: DanmakuOpacity }[] = [
@@ -57,6 +58,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
   onUpdatePrefs,
   onResetPrefs,
   onClose,
+  onTableSettings,
 }) => {
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>({
@@ -149,6 +151,9 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
         <span className="dm-settings-hint">ESC 关闭</span>
       </div>
 
+      {onTableSettings && (
+        <button type="button" className="px-btn sm" onClick={onTableSettings}>狼人杀人数与局时设置</button>
+      )}
       <div className="dm-settings-section">
         <div className="dm-settings-label">透明度</div>
         <div className="dm-seg-group" role="group" aria-label="透明度">
