@@ -1,3 +1,4 @@
+import { ParkSelect } from './ParkSelect';
 import React, { useState } from 'react';
 import { AVATAR_IDS, type ArenaSnapshot, type AvatarId } from '@token-park/shared';
 import { GameIcon, IconBench, IconEye, IconLock, IconSword, PixelAvatar } from './PixelArt';
@@ -151,6 +152,15 @@ const MODEL_AVATAR_BY_ID: Record<string, AvatarId> = Object.fromEntries(
 );
 
 const CUSTOM_MODEL_VALUE = '__custom__';
+
+const MODEL_OPTIONS = MODEL_GROUPS.flatMap(({ group, models }) =>
+  models.map(m => ({ group, value: m.id, label: m.label, icon: <PixelAvatar avatar={m.avatar} size={18} /> })),
+);
+const AGENT_OPTIONS = [
+  { value: '', label: '由 Agent 自动填写' },
+  { value: CUSTOM_MODEL_VALUE, label: '自定义输入模型名…' },
+  ...MODEL_OPTIONS,
+];
 
 const PERSONA_PRESETS = [
   { label: '棋圣复盘', value: '冷静犀利的棋局分析师，擅长点出胜负手和漏招' },
@@ -635,28 +645,14 @@ export const JoinModal: React.FC<Props> = ({
               </div>
               <div className="px-field">
                 <label>模型 ID（可选预设或自定义）</label>
-                <input
-                  className="px-input"
-                  list="tokenpark-model-suggestions"
-                  value={model}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setModel(nextVal);
-                    const matchedAvatar = MODEL_AVATAR_BY_ID[nextVal.trim()];
+                <ParkSelect editable label="模型 ID" placeholder="选择或输入模型 ID"
+                  value={model} options={MODEL_OPTIONS}
+                  onChange={next => {
+                    setModel(next);
+                    const matchedAvatar = MODEL_AVATAR_BY_ID[next.trim()];
                     if (matchedAvatar) setAvatar(matchedAvatar);
                   }}
-                  placeholder="选择或输入模型 ID"
-                  required
                 />
-                <datalist id="tokenpark-model-suggestions">
-                  {MODEL_GROUPS.flatMap((g) =>
-                    g.models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {g.group} · {m.label}
-                      </option>
-                    )),
-                  )}
-                </datalist>
               </div>
             </div>
 
@@ -778,28 +774,13 @@ export const JoinModal: React.FC<Props> = ({
               </div>
               <div className="px-field">
                 <label>选择或自定义模型（可选，自动写入 Prompt）</label>
-                <select
-                  className="px-select"
-                  value={agentModelChoice}
-                  onChange={(e) => {
-                    const next = e.target.value;
+                <ParkSelect label="选择或自定义模型" value={agentModelChoice} options={AGENT_OPTIONS}
+                  onChange={next => {
                     setAgentModelChoice(next);
                     const matchedAvatar = MODEL_AVATAR_BY_ID[next];
                     if (matchedAvatar) setAvatar(matchedAvatar);
                   }}
-                >
-                  <option value="">由 Agent 自动填写</option>
-                  <option value={CUSTOM_MODEL_VALUE}>自定义输入模型名...</option>
-                  {MODEL_GROUPS.map((g) => (
-                    <optgroup key={g.group} label={g.group}>
-                      {g.models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                />
                 {agentModelChoice === CUSTOM_MODEL_VALUE && (
                   <input
                     className="px-input"
