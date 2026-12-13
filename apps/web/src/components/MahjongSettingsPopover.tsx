@@ -117,9 +117,9 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
         </span>
       </div>
 
-      <div className="dm-settings-row">
+      <div className="dm-settings-section">
         <div className="dm-settings-label">{t(lang, 'mjRegionPreset')}</div>
-        <div className="dm-settings-pills" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+        <div className="dm-seg-group mj-region-grid">
           {REGION_ORDER.map((rid) => {
             const preset = MAHJONG_REGION_I18N[rid][lang];
             const active = rules.region === rid;
@@ -127,7 +127,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
               <button
                 key={rid}
                 type="button"
-                className={`dm-pill-btn ${active ? 'active' : ''}`}
+                className={`dm-seg-btn ${active ? 'active' : ''}`}
                 aria-pressed={active}
                 onClick={() => onSelectRegion(rid)}
               >
@@ -141,7 +141,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
         </div>
       </div>
 
-      <div className="dm-settings-row">
+      <div className="dm-settings-section">
         <div className="dm-settings-label">{t(lang, 'mjRuleToggles')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <label className="mj-rule-toggle">
