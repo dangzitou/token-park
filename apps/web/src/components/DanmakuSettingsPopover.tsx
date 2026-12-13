@@ -6,10 +6,12 @@ import type {
   DanmakuPrefs,
   DanmakuSpeed,
 } from '../utils/danmakuPrefs';
+import { t, type Lang } from '../utils/i18n';
 
 export interface DanmakuSettingsPopoverProps {
   open: boolean;
   anchorRef: React.RefObject<HTMLElement | null>;
+  lang?: Lang;
   prefs: DanmakuPrefs;
   onUpdatePrefs: (patch: Partial<DanmakuPrefs>) => void;
   onResetPrefs: () => void;
@@ -54,6 +56,7 @@ const FALLBACK_POPOVER_HEIGHT = 310;
 const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
   open,
   anchorRef,
+  lang = 'zh',
   prefs,
   onUpdatePrefs,
   onResetPrefs,
@@ -155,7 +158,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
         <button type="button" className="px-btn sm" onClick={onTableSettings}>狼人杀人数与局时设置</button>
       )}
       <div className="dm-settings-section">
-        <div className="dm-settings-label">透明度</div>
+        <div className="dm-settings-label">{t(lang, 'dmOpacity')}</div>
         <div className="dm-seg-group" role="group" aria-label="透明度">
           {OPACITY_OPTIONS.map((opt) => (
             <button
@@ -172,7 +175,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
       </div>
 
       <div className="dm-settings-section">
-        <div className="dm-settings-label">显示区域</div>
+        <div className="dm-settings-label">{t(lang, 'dmArea')}</div>
         <div className="dm-seg-group" role="group" aria-label="显示区域">
           {AREA_OPTIONS.map((opt) => (
             <button
@@ -189,7 +192,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
       </div>
 
       <div className="dm-settings-section">
-        <div className="dm-settings-label">弹幕密度</div>
+        <div className="dm-settings-label">{t(lang, 'dmDensity')}</div>
         <div className="dm-seg-group" role="group" aria-label="弹幕密度">
           {DENSITY_OPTIONS.map((opt) => (
             <button
@@ -206,7 +209,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
       </div>
 
       <div className="dm-settings-section">
-        <div className="dm-settings-label">飘动速度</div>
+        <div className="dm-settings-label">{t(lang, 'dmSpeed')}</div>
         <div className="dm-seg-group" role="group" aria-label="飘动速度">
           {SPEED_OPTIONS.map((opt) => (
             <button
@@ -223,7 +226,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
       </div>
 
       <div className="dm-settings-section">
-        <div className="dm-settings-label">选手喊话弹幕</div>
+        <div className="dm-settings-label">{t(lang, 'dmFighterSpeech')}</div>
         <div className="dm-seg-group" role="group" aria-label="选手喊话弹幕">
           {FIGHTER_SPEECH_OPTIONS.map((opt) => (
             <button
@@ -242,7 +245,7 @@ const DanmakuSettingsPopoverInner: React.FC<DanmakuSettingsPopoverProps> = ({
       <div className="dm-settings-footer">
         <span className="dm-settings-hint">仅影响本机观战显示</span>
         <button type="button" className="px-btn subtle sm dm-reset-btn" onClick={onResetPrefs}>
-          恢复默认
+          {t(lang, 'dmReset')}
         </button>
       </div>
     </div>

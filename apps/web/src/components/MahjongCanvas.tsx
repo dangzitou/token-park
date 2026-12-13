@@ -1,18 +1,18 @@
 import React, { useEffect, useRef } from 'react';
 import type { Side } from '@token-park/shared';
 import {
-  MAHJONG_REGION_PRESETS,
   mahjongTileLabel,
-  mahjongTileSuit,
   type MahjongMeld,
   type MahjongNumberSuit,
   type MahjongState,
   type MahjongTile,
 } from '@token-park/games';
+import { MAHJONG_REGION_I18N, t, type Lang } from '../utils/i18n';
 
 interface Props {
   state: MahjongState;
   compact?: boolean;
+  lang?: Lang;
   playerNames?: Partial<Record<Side, string>>;
   interactiveSide?: Side | null;
   legalActions?: string[];
@@ -132,6 +132,7 @@ function drawTileBack(ctx: CanvasRenderingContext2D, x: number, y: number, w: nu
 export const MahjongCanvas: React.FC<Props> = ({
   state,
   compact = false,
+  lang = 'zh',
   playerNames,
   interactiveSide = null,
   legalActions = [],
@@ -190,7 +191,7 @@ export const MahjongCanvas: React.FC<Props> = ({
         : sides;
 
     const [botSide, rightSide, topSide, leftSide] = ordered as [Side, Side, Side, Side];
-    const preset = MAHJONG_REGION_PRESETS[s.rules?.region ?? 'guobiao'];
+    const preset = MAHJONG_REGION_I18N[s.rules?.region ?? 'guobiao'][lang];
 
     if (compact) {
       // Compact lobby preview
@@ -202,7 +203,7 @@ export const MahjongCanvas: React.FC<Props> = ({
       ctx.fillStyle = '#fde68a';
       ctx.font = 'bold 10px "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`${preset.shortName} · 余${s.wallCount ?? 0}张`, 120, 48);
+      ctx.fillText(`${preset.shortName} · ${t(lang, 'mjWallRemain', { n: s.wallCount ?? 0 })}`, 120, 48);
 
       const botHand = (s.hands?.[botSide] ?? []).slice(0, 8);
       botHand.forEach((t, i) => {
@@ -234,12 +235,12 @@ export const MahjongCanvas: React.FC<Props> = ({
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '11px "PingFang SC", sans-serif';
-    ctx.fillText(`第 ${s.turn} 步 · 余 ${s.wallCount} 张`, cx, cy - 6);
+    ctx.fillText(`${t(lang, 'mjStep', { n: s.turn })} · ${t(lang, 'mjWallRemain', { n: s.wallCount })}`, cx, cy - 6);
 
     if (s.lastDiscard) {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '10px "PingFang SC", sans-serif';
-      ctx.fillText('最新弃牌', cx - 22, cy + 16);
+      ctx.fillText(t(lang, 'mjLatestDiscard'), cx - 22, cy + 16);
       drawTileFace(ctx, s.lastDiscard.tile, cx + 12, cy + 2, 22, 29, {
         highlight: true,
         wildcard: s.rules?.baibanWildcard && s.lastDiscard.tile === 'B',
@@ -248,7 +249,7 @@ export const MahjongCanvas: React.FC<Props> = ({
     } else {
       ctx.fillStyle = '#86efac';
       ctx.font = '11px "PingFang SC", sans-serif';
-      ctx.fillText(s.phase === 'dingque' ? '定缺阶段' : '对局进行中', cx, cy + 16);
+      ctx.fillText(s.phase === 'dingque' ? t(lang, 'mjDingquePhase') : t(lang, 'mjPlayingPhase'), cx, cy + 16);
     }
 
     // Helper to draw seat label badge
@@ -444,25 +445,25 @@ export const MahjongCanvas: React.FC<Props> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText(s.lastHeadline, cx, logicalH - 82);
     }
-  }, [state, compact, playerNames, interactiveSide]);
+  }, [state, compact, lang, playerNames, interactiveSide]);
 
   const showHumanControls = Boolean(interactiveSide && onMove && legalActions.length > 0 && state.phase !== 'finished');
   const discardActions = showHumanControls ? legalActions.filter((a) => a.startsWith('DISCARD ')) : [];
   const otherActions = showHumanControls ? legalActions.filter((a) => !a.startsWith('DISCARD ')) : [];
 
   const formatActionLabel = (act: string): string => {
-    if (act === 'HU') return '胡牌!';
-    if (act === 'PASS') return '过';
-    if (act === 'QUE W') return '定缺 万';
-    if (act === 'QUE T') return '定缺 筒';
-    if (act === 'QUE S') return '定缺 条';
-    if (act.startsWith('PONG ')) return `碰 ${mahjongTileLabel(act.slice(5))}`;
-    if (act.startsWith('KONG ')) return `杠 ${mahjongTileLabel(act.slice(5))}`;
+    if (act === 'HU') return t(lang, 'mjHuBtn');
+    if (act === 'PASS') return t(lang, 'mjPassBtn');
+    if (act === 'QUE W') return t(lang, 'mjQueW');
+    if (act === 'QUE T') return t(lang, 'mjQueT');
+    if (act === 'QUE S') return t(lang, 'mjQueS');
+    if (act.startsWith('PONG ')) return `${t(lang, 'mjPongBtn')} ${mahjongTileLabel(act.slice(5))}`;
+    if (act.startsWith('KONG ')) return `${t(lang, 'mjKongBtn')} ${mahjongTileLabel(act.slice(5))}`;
     if (act.startsWith('CHI ')) {
       const parts = act.split(' ');
-      return `吃 ${mahjongTileLabel(parts[1] ?? '')}·${mahjongTileLabel(parts[2] ?? '')}`;
+      return `${t(lang, 'mjChiBtn')} ${mahjongTileLabel(parts[1] ?? '')}·${mahjongTileLabel(parts[2] ?? '')}`;
     }
-    if (act.startsWith('DISCARD ')) return `打 ${mahjongTileLabel(act.slice(8))}`;
+    if (act.startsWith('DISCARD ')) return `${mahjongTileLabel(act.slice(8))}`;
     return act;
   };
 
