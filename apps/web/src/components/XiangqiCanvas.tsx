@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Side } from '@token-park/shared';
 import type { XiangqiState } from '@token-park/games';
 import { sfx } from '../utils/sfx';
+import { scaleCanvasForRetina } from '../utils/canvasScale';
 
 const XIANGQI_FILES = 'abcdefghi';
 
@@ -360,6 +361,7 @@ export const XiangqiCanvas: React.FC<Props> = ({
     const renderFrame = (now: number) => {
       const cur = stateRef.current;
       if (!cur?.board) return;
+      scaleCanvasForRetina(canvas, ctx, width, height, compact);
 
       const vfx = vfxRef.current;
       let needsNextFrame = false;
@@ -887,6 +889,7 @@ export const XiangqiCanvas: React.FC<Props> = ({
       ref={canvasRef}
       width={width}
       height={height}
+      className="hd-canvas"
       onMouseMove={handleMouseMove}
       onMouseLeave={() => setHoverSq(null)}
       onClick={handleClick}

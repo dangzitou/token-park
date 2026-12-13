@@ -97,9 +97,6 @@ export const MatchHistoryView: React.FC<Props> = ({
   }, [selectedMatchId, local, loading, error, extra?.id]);
   const [watching, setWatching] = useState(false);
   const dialog = React.useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    setWatching(false);
-  }, [selectedMatchId]);
   const fullscreen = watching && !!selected?.hasReplay;
   React.useLayoutEffect(() => {
     const player = dialog.current;
@@ -184,7 +181,10 @@ export const MatchHistoryView: React.FC<Props> = ({
                   key={m.id}
                   type="button"
                   className={`history-row ${isSelected ? 'active' : ''}`}
-                  onClick={() => onSelectMatch(m.id)}
+                  onClick={() => {
+                    setWatching(false);
+                    onSelectMatch(m.id);
+                  }}
                 >
                   <div className="history-row-top">
                     <span className="history-row-game">

@@ -8,6 +8,7 @@ import {
   type MahjongTile,
 } from '@token-park/games';
 import { MAHJONG_REGION_I18N, t, type Lang } from '../utils/i18n';
+import { scaleCanvasForRetina } from '../utils/canvasScale';
 
 interface Props {
   state: MahjongState;
@@ -155,18 +156,8 @@ export const MahjongCanvas: React.FC<Props> = ({
     const logicalW = compact ? 240 : 640;
     const logicalH = compact ? 126 : 440;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const rectW = canvas.clientWidth || logicalW;
-    const rectH = canvas.clientHeight || logicalH;
-    const fitScale = Math.min(rectW / logicalW, rectH / logicalH);
-    const renderScale = compact ? Math.max(dpr, 2) : Math.min(4, Math.max(dpr, fitScale * dpr));
-    const targetW = Math.max(logicalW, Math.round(logicalW * renderScale));
-    const targetH = Math.max(logicalH, Math.round(logicalH * renderScale));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-    ctx.setTransform(targetW / logicalW, 0, 0, targetH / logicalH, 0, 0);
+    const draw = () => {
+      scaleCanvasForRetina(canvas, ctx, logicalW, logicalH, compact);
 
     const s = stateRef.current;
     const names = playerNamesRef.current;
@@ -445,6 +436,12 @@ export const MahjongCanvas: React.FC<Props> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText(s.lastHeadline, cx, logicalH - 82);
     }
+    };
+
+    draw();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => draw()) : null;
+    ro?.observe(canvas);
+    return () => ro?.disconnect();
   }, [state, compact, lang, playerNames, interactiveSide]);
 
   const showHumanControls = Boolean(interactiveSide && onMove && legalActions.length > 0 && state.phase !== 'finished');
@@ -473,7 +470,7 @@ export const MahjongCanvas: React.FC<Props> = ({
         ref={canvasRef}
         width={compact ? 240 : 640}
         height={compact ? 126 : 440}
-        className={compact ? 'stage-canvas mini' : 'stage-canvas'}
+        className={compact ? 'stage-canvas mini hd-canvas' : 'stage-canvas hd-canvas'}
       />
       {showHumanControls && (
         <div

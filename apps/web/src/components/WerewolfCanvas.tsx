@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { GameEvent, PlayerSlot, Side } from '@token-park/shared';
 import { sfx } from '../utils/sfx';
+import { scaleCanvasForRetina } from '../utils/canvasScale';
 
 type WerewolfRole = 'werewolf' | 'seer' | 'witch' | 'hunter' | 'guard' | 'villager' | 'unknown';
 type WerewolfPhase =
@@ -339,11 +340,14 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
     if (!ctx) return;
 
     let rafId = 0;
+    const logicalW = mini ? 240 : 640;
+    const logicalH = mini ? 126 : 440;
     const render = (now: number) => {
       const s = stateRef.current;
       const curSlots = slotsRef.current;
       const hideSecrets = Boolean(blindRef.current && s.phase !== 'finished');
       const t = now / 1000;
+      scaleCanvasForRetina(canvas, ctx, logicalW, logicalH, mini);
       ctx.imageSmoothingEnabled = false;
 
       if (mini) {
@@ -965,7 +969,7 @@ export const WerewolfCanvas: React.FC<Props> = ({ state, slots, events = [], min
       ref={canvasRef}
       width={mini ? 240 : 640}
       height={mini ? 126 : 440}
-      className={mini ? 'stage-canvas mini' : 'stage-canvas'}
+      className={mini ? 'stage-canvas mini hd-canvas' : 'stage-canvas hd-canvas'}
     />
   );
 };

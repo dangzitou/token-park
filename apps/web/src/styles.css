@@ -2858,6 +2858,10 @@ html:has(.replay-theater[open]), body:has(.replay-theater[open]) {
   object-fit: contain;
   image-rendering: pixelated;
 }
+canvas.hd-canvas,
+.replay-canvas-frame canvas.hd-canvas {
+  image-rendering: auto;
+}
 .replay-stage-col .replay-controls {
   width: 100%;
   margin: auto;
