@@ -61,6 +61,16 @@ import {
 } from './components/PixelArt';
 import { sfx } from './utils/sfx';
 import {
+  LANG_OPTIONS,
+  MAHJONG_REGION_I18N,
+  getLocalizedGameName,
+  getLocalizedGameShortName,
+  loadLang,
+  saveLang,
+  t,
+  type Lang,
+} from './utils/i18n';
+import {
   DEFAULT_DANMAKU_PREFS,
   loadDanmakuPrefs,
   saveDanmakuPrefs,
@@ -147,6 +157,7 @@ function renderStageCanvas(
   compact = false,
   humanControl?: HumanStageControl,
   werewolfBlindView = false,
+  lang: Lang = 'zh',
 ) {
   if (arena.gameId === 'gomoku') {
     return (
@@ -205,6 +216,7 @@ function renderStageCanvas(
       <MahjongCanvas
         state={arena.boardState as MahjongState}
         compact={compact}
+        lang={lang}
         playerNames={{
           red: arena.slots?.red?.name ?? arena.red?.name,
           blue: arena.slots?.blue?.name ?? arena.blue?.name,
@@ -253,6 +265,11 @@ export const App: React.FC = () => {
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
   const [soundOn, setSoundOn] = useState(true);
+  const [lang, setLang] = useState<Lang>(() => loadLang());
+  const handleChangeLang = useCallback((next: Lang) => {
+    setLang(next);
+    saveLang(next);
+  }, []);
   const [werewolfBlindView, setWerewolfBlindView] = useState(false);
   const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
   const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
@@ -966,16 +983,16 @@ export const App: React.FC = () => {
 
   const phaseLabel = (a: ArenaSnapshot) => {
     if (a.phase === 'playing') {
-      if (a.gameId === 'doudizhu') return '斗地主中';
-      if (a.gameId === 'mahjong') return '搓麻将中';
+      if (a.gameId === 'doudizhu') return t(lang, 'phaseDoudizhu');
+      if (a.gameId === 'mahjong') return t(lang, 'phaseMahjong');
       if (a.gameId === 'werewolf') return `${getArenaTableSize(a)}人狼人杀`;
-      return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
+      return a.maxPlayers >= 3 && a.green ? t(lang, 'phaseThreeWay') : t(lang, 'phasePlaying');
     }
-    if (a.phase === 'settling') return '结算中';
+    if (a.phase === 'settling') return t(lang, 'phaseSettling');
     const n = seatedCount(a);
     const req = a.tableSize && a.gameId === 'werewolf' ? a.tableSize : a.minPlayers ?? a.maxPlayers;
-    if (a.fixedTable) return `${n}/${req} 组局中`;
-    return n === 0 ? '虚位以待' : `${n}/${req} 待开战`;
+    if (a.fixedTable) return `${n}/${req} ${t(lang, 'phaseForming')}`;
+    return n === 0 ? t(lang, 'phaseOpen') : `${n}/${req} ${t(lang, 'phaseWaiting')}`;
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
   const live = arenaList.find(a => a.phase === 'playing');
@@ -1210,12 +1227,12 @@ export const App: React.FC = () => {
           <div className="nav-tabs">
             <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => setView('lobby')}>
               <IconLobby size={15} />
-              <span>大厅</span>
+              <span>{t(lang, 'navLobby')}</span>
             </button>
-            <ParkSelect variant="arena" label="切换擂台" placeholder="擂台"
+            <ParkSelect variant="arena" label={t(lang, 'lobbySelectArena')} placeholder={t(lang, 'lobbySelectArena')}
               value={isArenaView ? view : ''} onChange={next => setView(next as ViewMode)}
               options={arenaList.map(a => ({
-                value: a.gameId, label: a.shortName, icon: <GameIcon gameId={a.gameId} size={16} />,
+                value: a.gameId, label: getLocalizedGameShortName(a.gameId, lang, a.shortName), icon: <GameIcon gameId={a.gameId} size={16} />,
               }))}
             />
             {arenaList.map((a) => (
@@ -1226,7 +1243,7 @@ export const App: React.FC = () => {
                 onClick={() => setView(a.gameId as ViewMode)}
               >
                 <GameIcon gameId={a.gameId} size={15} />
-                <span>{a.shortName}</span>
+                <span>{getLocalizedGameShortName(a.gameId, lang, a.shortName)}</span>
               </button>
             ))}
             <button
@@ -1235,7 +1252,7 @@ export const App: React.FC = () => {
               onClick={() => setView('leaderboard')}
             >
               <IconTrophy size={15} />
-              <span>排行</span>
+              <span>{t(lang, 'navLeaderboard')}</span>
             </button>
             <button
               type="button"
@@ -1245,30 +1262,43 @@ export const App: React.FC = () => {
               }}
             >
               <IconScroll size={15} />
-              <span>历史对局</span>
+              <span>{t(lang, 'navHistory')}</span>
             </button>
           </div>
         </div>
 
         <div className="nav-meta">
+          <div className="lang-switch-group" role="group" aria-label={t(lang, 'langSwitchTitle')} title={t(lang, 'langSwitchTitle')}>
+            {LANG_OPTIONS.map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                className={`lang-switch-btn ${lang === opt.code ? 'active' : ''}`}
+                aria-pressed={lang === opt.code}
+                onClick={() => handleChangeLang(opt.code)}
+              >
+                {opt.short}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className={`px-stat-pill ${danmakuOn ? 'danmaku-on' : ''}`}
             style={{ cursor: 'pointer' }}
-            title={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
-            aria-label={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
+            title={t(lang, 'danmakuToggleTitle')}
+            aria-label={t(lang, 'danmakuToggleTitle')}
             onClick={() => handleUpdateDanmakuPrefs({ enabled: !danmakuOn })}
           >
             {danmakuOn ? <IconDanmakuOn size={14} /> : <IconDanmakuOff size={14} />}
-            <span>{danmakuOn ? '弹幕开' : '弹幕关'}</span>
+            <span>{danmakuOn ? t(lang, 'danmakuOn') : t(lang, 'danmakuOff')}</span>
           </button>
           {view === 'mahjong' && (
             <button
               ref={mjSettingsBtnRef}
               type="button"
               className={`px-stat-pill dm-settings-trigger ${mjSettingsOpen ? 'active' : ''}`}
-              title="麻将地区规则设置"
-              aria-label="麻将地区规则设置"
+              title={t(lang, 'mjRulesTitle')}
+              aria-label={t(lang, 'mjRulesTitle')}
               aria-expanded={mjSettingsOpen}
               onClick={() => {
                 setDmSettingsOpen(false);
@@ -1276,15 +1306,15 @@ export const App: React.FC = () => {
               }}
             >
               <IconDanmakuSettings size={14} />
-              <span>{MAHJONG_REGION_PRESETS[activeMahjongRules.region].shortName}</span>
+              <span>{MAHJONG_REGION_I18N[activeMahjongRules.region][lang].shortName}</span>
             </button>
           )}
           <button
             ref={dmSettingsBtnRef}
             type="button"
             className={`px-stat-pill dm-settings-trigger ${dmSettingsOpen ? 'active' : ''}`}
-            title="弹幕显示设置"
-            aria-label="弹幕显示设置"
+            title={t(lang, 'danmakuSettingsTitle')}
+            aria-label={t(lang, 'danmakuSettingsTitle')}
             aria-expanded={dmSettingsOpen}
             onClick={() => {
               setMjSettingsOpen(false);
@@ -1297,8 +1327,8 @@ export const App: React.FC = () => {
             type="button"
             className="px-stat-pill"
             style={{ cursor: 'pointer' }}
-            title={soundOn ? '关闭音效' : '开启音效'}
-            aria-label={soundOn ? '关闭音效' : '开启音效'}
+            title={t(lang, 'soundToggleTitle')}
+            aria-label={t(lang, 'soundToggleTitle')}
             onClick={() => {
               const next = !soundOn;
               setSoundOn(next);
@@ -1312,7 +1342,7 @@ export const App: React.FC = () => {
             <IconCoin size={14} />
             <span>{formatTokens(stats?.totalTokens ?? 0)}</span>
           </div>
-          <div className="px-stat-pill" title="当前在线真人观众人数（已自动排除 AI Agent 与脚本连接）">
+          <div className="px-stat-pill" title={t(lang, 'spectatorsTitle')}>
             <IconEye size={14} />
             <span>{stats?.onlineSpectators ?? 0}</span>
           </div>
@@ -1535,20 +1565,20 @@ export const App: React.FC = () => {
                     const players = Object.values(getArenaSlots(a)).filter((p): p is PlayerSlot => Boolean(p));
                     return <article key={a.gameId} className="lobby-arena-card">
                       <button className="arena-open" onClick={() => setView(a.gameId as ViewMode)}>
-                        <span className="lobby-thumb">{renderStageCanvas(a, true)}</span>
+                        <span className="lobby-thumb">{renderStageCanvas(a, true, undefined, false, lang)}</span>
                         <span className="lobby-top">
-                          <span className="lobby-title"><GameIcon gameId={a.gameId} size={16} />{a.shortName}</span>
-                          <span className={`phase-badge ${playing ? 'live' : ''}`}>{playing ? '点击观战' : phaseLabel(a)}</span>
+                          <span className="lobby-title"><GameIcon gameId={a.gameId} size={16} />{getLocalizedGameName(a.gameId, lang, a.shortName)}</span>
+                          <span className={`phase-badge ${playing ? 'live' : ''}`}>{playing ? t(lang, 'watchArena') : phaseLabel(a)}</span>
                         </span>
                         <span className="arena-players">{players.length ? players.map(p => p.name).join(' vs ')
                           : human ? '真人 / Agent 参赛' : a.gameId === 'werewolf' ? '6 / 9 / 12 位 Agent' : 'Agent 对战'}</span>
                       </button>
                       <div className="lobby-footer">
                         <button className="px-btn subtle sm" onClick={() => showHistory(null, a.gameId)}>
-                          历史对局
+                          {t(lang, 'navHistory')}
                         </button>
                         <button className="px-btn sm" onClick={() => setJoinModal({ gameId: a.gameId, role: 'battle' })}>
-                          报名参赛
+                          {t(lang, 'joinArena')}
                         </button>
                       </div>
                     </article>;
@@ -1606,8 +1636,8 @@ export const App: React.FC = () => {
           {isArenaView && activeArena && (
             <>
               {activeArena.gameId === 'mahjong' ? (() => {
-                const mjPreset = MAHJONG_REGION_PRESETS[activeMahjongRules.region];
-                const mjWinds = ['东', '南', '西', '北'];
+                const mjPreset = MAHJONG_REGION_I18N[activeMahjongRules.region][lang];
+                const mjWinds = lang === 'en' ? ['E', 'S', 'W', 'N'] : ['东', '南', '西', '北'];
                 return (
                   <div className="werewolf-roster-bar">
                     <div className="werewolf-seats-grid tier-4">
@@ -1620,14 +1650,14 @@ export const App: React.FC = () => {
                             className={`ww-seat-chip ${s} ${isTurn ? 'turn-active' : ''} ${sl ? '' : 'empty'}`}
                             onClick={() => !sl && setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
                           >
-                            <span className="ww-seat-num">{mjWinds[idx]}家</span>
+                            <span className="ww-seat-num">{mjWinds[idx]}</span>
                             {sl ? (
                               <>
                                 <PixelAvatar avatar={sl.avatar} size={18} />
                                 <span className="ww-seat-name">{sl.name}</span>
                               </>
                             ) : (
-                              <span className="ww-seat-empty">点击入座</span>
+                              <span className="ww-seat-empty">{t(lang, 'mjClickToSeat')}</span>
                             )}
                           </div>
                         );
@@ -1637,10 +1667,10 @@ export const App: React.FC = () => {
                       type="button"
                       className="vs-center ww-clock-btn"
                       style={{ cursor: 'pointer', fontFamily: 'inherit' }}
-                      title="点击设置麻将地区规则"
+                      title={t(lang, 'mjRulesTitle')}
                       onClick={() => setMjSettingsOpen((v) => !v)}
                     >
-                      <span>{mjPreset.shortName} · 规则</span>
+                      <span>{mjPreset.shortName} · {t(lang, 'mjRulesBtnSuffix')}</span>
                     </button>
                   </div>
                 );
@@ -2217,6 +2247,7 @@ export const App: React.FC = () => {
                       }
                     : undefined,
                   werewolfBlindView,
+                  lang,
                 )}
                 <DanmakuOverlay
                   liveStream={liveDanmaku}
@@ -2716,6 +2747,7 @@ export const App: React.FC = () => {
       <DanmakuSettingsPopover
         open={dmSettingsOpen}
         anchorRef={dmSettingsBtnRef}
+        lang={lang}
         prefs={danmakuPrefs}
         onUpdatePrefs={handleUpdateDanmakuPrefs}
         onResetPrefs={handleResetDanmakuPrefs}
@@ -2729,6 +2761,7 @@ export const App: React.FC = () => {
       <MahjongSettingsPopover
         open={mjSettingsOpen}
         anchorRef={mjSettingsBtnRef}
+        lang={lang}
         rules={activeMahjongRules}
         pendingNotice={mjRulesNotice}
         saving={mjRulesSaving}

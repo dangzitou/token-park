@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  MAHJONG_REGION_PRESETS,
   type MahjongRegion,
   type MahjongRulesConfig,
 } from '@token-park/games';
+import { MAHJONG_REGION_I18N, t, type Lang } from '../utils/i18n';
 
 export interface MahjongSettingsPopoverProps {
   open: boolean;
   anchorRef: React.RefObject<HTMLElement | null>;
+  lang?: Lang;
   rules: MahjongRulesConfig;
   pendingNotice?: string | null;
   saving?: boolean;
@@ -26,6 +27,7 @@ const REGION_ORDER: MahjongRegion[] = ['guobiao', 'sichuan', 'guangdong', 'hangz
 export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
   open,
   anchorRef,
+  lang = 'zh',
   rules,
   pendingNotice,
   saving = false,
@@ -93,14 +95,14 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
 
   if (!open) return null;
 
-  const activePreset = MAHJONG_REGION_PRESETS[rules.region];
+  const activePreset = MAHJONG_REGION_I18N[rules.region][lang];
 
   return (
     <div
       ref={popoverRef}
       className="dm-settings-popover mj-settings-popover"
       role="dialog"
-      aria-label="麻将地区规则设置"
+      aria-label={t(lang, 'mjRulesTitle')}
       style={{
         position: 'fixed',
         top: `${pos.top}px`,
@@ -109,17 +111,17 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
       }}
     >
       <div className="dm-settings-head">
-        <span>麻将规则设置</span>
+        <span>{t(lang, 'mjSettingsTitle')}</span>
         <span style={{ fontSize: 10, color: '#94a3b8' }}>
-          {saving ? '同步中…' : activePreset.shortName}
+          {saving ? t(lang, 'mjSyncing') : activePreset.shortName}
         </span>
       </div>
 
       <div className="dm-settings-row">
-        <div className="dm-settings-label">地区规则预设</div>
+        <div className="dm-settings-label">{t(lang, 'mjRegionPreset')}</div>
         <div className="dm-settings-pills" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
           {REGION_ORDER.map((rid) => {
-            const preset = MAHJONG_REGION_PRESETS[rid];
+            const preset = MAHJONG_REGION_I18N[rid][lang];
             const active = rules.region === rid;
             return (
               <button
@@ -140,7 +142,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
       </div>
 
       <div className="dm-settings-row">
-        <div className="dm-settings-label">细项规则开关</div>
+        <div className="dm-settings-label">{t(lang, 'mjRuleToggles')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <label className="mj-rule-toggle">
             <input
@@ -148,7 +150,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
               checked={rules.allowChi}
               onChange={(e) => onToggleRule({ allowChi: e.target.checked })}
             />
-            <span>允许吃牌（仅限上家）</span>
+            <span>{t(lang, 'mjAllowChi')}</span>
           </label>
           <label className="mj-rule-toggle">
             <input
@@ -161,7 +163,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
                 })
               }
             />
-            <span>包含风箭字牌（136 张全牌）</span>
+            <span>{t(lang, 'mjWithHonors')}</span>
           </label>
           <label className="mj-rule-toggle">
             <input
@@ -169,7 +171,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
               checked={rules.dingQue}
               onChange={(e) => onToggleRule({ dingQue: e.target.checked })}
             />
-            <span>开局定缺一门（川麻规则）</span>
+            <span>{t(lang, 'mjDingQue')}</span>
           </label>
           <label className="mj-rule-toggle">
             <input
@@ -177,7 +179,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
               checked={rules.bloodBattle}
               onChange={(e) => onToggleRule({ bloodBattle: e.target.checked })}
             />
-            <span>血战到底（一家胡后继续）</span>
+            <span>{t(lang, 'mjBloodBattle')}</span>
           </label>
           <label className={`mj-rule-toggle ${!rules.withHonors ? 'disabled' : ''}`}>
             <input
@@ -186,7 +188,7 @@ export const MahjongSettingsPopover: React.FC<MahjongSettingsPopoverProps> = ({
               checked={rules.withHonors && rules.baibanWildcard}
               onChange={(e) => onToggleRule({ baibanWildcard: e.target.checked })}
             />
-            <span>白板做财神（杭州百搭）</span>
+            <span>{t(lang, 'mjBaibanWild')}</span>
           </label>
         </div>
       </div>
