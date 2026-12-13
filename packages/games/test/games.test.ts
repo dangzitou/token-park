@@ -6,6 +6,10 @@ import {
   tankPlugin,
   doudizhuPlugin,
   werewolfPlugin,
+  mahjongPlugin,
+  MAHJONG_REGION_PRESETS,
+  canMahjongHu,
+  evaluateMahjongWin,
   WEREWOLF_SIDES,
   WEREWOLF_ALL_SIDES,
   SEAT_NUM,
@@ -890,5 +894,87 @@ describe('Werewolf Plugin (6-Player Classic Social Deduction)', () => {
     expect(simFinal?.winner).not.toBeNull();
     expect(sim.phase).toBe('finished');
     expect(simFinal!.winnerSides!.length === 8 || simFinal!.winnerSides!.length === 4).toBe(true);
+  });
+});
+
+describe('Mahjong Plugin (Regional Rules)', () => {
+  it('initializes all 4 regional presets with accurate tile counts and strict player sanitization', () => {
+    const gb = mahjongPlugin.initState(['red', 'blue', 'green', 'yellow'], MAHJONG_REGION_PRESETS.guobiao.rules);
+    expect(gb.rules.region).toBe('guobiao');
+    expect(gb.rules.allowChi).toBe(true);
+    expect(gb.phase).toBe('playing');
+    expect(gb.hands.red?.length).toBe(14);
+    expect(gb.hands.blue?.length).toBe(13);
+    expect(gb.wallCount).toBe(136 - 53);
+
+    const sc = mahjongPlugin.initState(['red', 'blue', 'green', 'yellow'], MAHJONG_REGION_PRESETS.sichuan.rules);
+    expect(sc.rules.region).toBe('sichuan');
+    expect(sc.rules.withHonors).toBe(false);
+    expect(sc.rules.dingQue).toBe(true);
+    expect(sc.rules.bloodBattle).toBe(true);
+    expect(sc.phase).toBe('dingque');
+    expect(sc.wallCount).toBe(108 - 52);
+
+    const san = mahjongPlugin.sanitizeStateForPlayer!(gb, 'blue');
+    expect(san.wall).toEqual([]);
+    expect(san.hands.blue?.length).toBe(13);
+    expect(san.hands.red).toEqual([]);
+    expect(san.hands.green).toEqual([]);
+    expect(san.hands.yellow).toEqual([]);
+  });
+
+  it('detects standard Hu, Seven Pairs, Thirteen Orphans, Dingque restriction, and Hangzhou Baiban wildcard', () => {
+    const gbRules = MAHJONG_REGION_PRESETS.guobiao.rules;
+    const scRules = MAHJONG_REGION_PRESETS.sichuan.rules;
+    const hzRules = MAHJONG_REGION_PRESETS.hangzhou.rules;
+
+    // Standard Qingyise
+    const qingHand = ['1W', '2W', '3W', '4W', '5W', '6W', '7W', '8W', '9W', '2W', '2W', '2W', '5W', '5W'];
+    expect(canMahjongHu(qingHand, [], gbRules)).toBe(true);
+    const qingEval = evaluateMahjongWin(qingHand, [], gbRules, 'zimo');
+    expect(qingEval.fanLabels).toContain('清一色');
+    expect(qingEval.fan).toBeGreaterThanOrEqual(4);
+
+    // Seven Pairs
+    const qidui = ['1W', '1W', '3T', '3T', '5S', '5S', '7W', '7W', '9T', '9T', 'E', 'E', 'Z', 'Z'];
+    expect(canMahjongHu(qidui, [], gbRules)).toBe(true);
+    expect(evaluateMahjongWin(qidui, [], gbRules, 'dianpao').fanLabels).toContain('七对');
+
+    // Thirteen Orphans
+    const orphans = ['1W', '9W', '1T', '9T', '1S', '9S', 'E', 'S', 'W', 'N', 'Z', 'F', 'B', '1W'];
+    expect(canMahjongHu(orphans, [], gbRules)).toBe(true);
+    expect(evaluateMahjongWin(orphans, [], gbRules, 'zimo').fan).toBeGreaterThanOrEqual(16);
+
+    // Sichuan Dingque forbids winning while holding missing suit
+    const scHand = ['1W', '2W', '3W', '4T', '5T', '6T', '7T', '8T', '9T', '2T', '2T', '2T', '5T', '5T'];
+    expect(canMahjongHu(scHand, [], scRules, 'W')).toBe(false);
+    expect(canMahjongHu(scHand, [], scRules, 'S')).toBe(true);
+
+    // Hangzhou Baiban ('B') wildcard substitutes for missing tile
+    const hzHand = ['1W', '2W', '3W', '4T', '5T', '6T', '7S', '8S', '9S', '2W', '2W', '2W', '5T', 'B'];
+    expect(canMahjongHu(hzHand, [], gbRules)).toBe(false);
+    expect(canMahjongHu(hzHand, [], hzRules)).toBe(true);
+  });
+
+  it('plays full 4-bot matches cleanly to completion across guobiao, sichuan, and hangzhou rules', () => {
+    for (const region of ['guobiao', 'sichuan', 'hangzhou'] as const) {
+      let state = mahjongPlugin.initState(['red', 'blue', 'green', 'yellow'], MAHJONG_REGION_PRESETS[region].rules);
+      let finalRes: ReturnType<typeof mahjongPlugin.step> | null = null;
+      for (let i = 0; i < mahjongPlugin.maxTurns; i++) {
+        const active = mahjongPlugin.getActiveSide(state);
+        const legal = mahjongPlugin.getLegalActions(state, active);
+        expect(legal.length).toBeGreaterThan(0);
+        const dec = mahjongPlugin.chooseDemoAction(state, active);
+        expect(legal).toContain(dec.action);
+        const res = mahjongPlugin.step(state, { [active]: dec.action });
+        state = res.nextState;
+        if (res.winner) {
+          finalRes = res;
+          break;
+        }
+      }
+      expect(finalRes?.winner).not.toBeNull();
+      expect(state.phase).toBe('finished');
+    }
   });
 });

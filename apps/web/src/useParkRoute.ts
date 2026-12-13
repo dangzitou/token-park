@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] as const;
+export const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf', 'mahjong'] as const;
 type ArenaViewId = (typeof ARENA_ORDER)[number];
 export type ViewMode = 'lobby' | 'leaderboard' | 'history' | ArenaViewId;
 

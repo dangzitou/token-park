@@ -204,6 +204,24 @@ export function buildSpectatorBoardSummary(
       .join('\n');
   }
 
+  if (plugin.id === 'mahjong') {
+    const s = state as {
+      phase?: string;
+      turn?: number;
+      wallCount?: number;
+      rules?: { region?: string };
+      lastHeadline?: string;
+      wonSides?: string[];
+    };
+    return [
+      `像素麻将(${s.rules?.region ?? 'guobiao'}) | 阶段:${s.phase ?? 'playing'} | 第${s.turn ?? 0}步 | 牌墙余${s.wallCount ?? 0}张`,
+      s.wonSides?.length ? `已胡: ${s.wonSides.join(', ')}` : '',
+      s.lastHeadline ? `最新动态: ${s.lastHeadline}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   if (plugin.id === 'werewolf') {
     const s = state as {
       day?: number;

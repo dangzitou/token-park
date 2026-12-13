@@ -32,6 +32,8 @@ export function getBetWindowForArena(snapshot: Pick<ArenaSnapshot, 'gameId' | 't
       return { maxBetTurn: 5, earlyBirdMaxTurn: 2 };
     case 'doudizhu':
       return { maxBetTurn: 8, earlyBirdMaxTurn: 4 };
+    case 'mahjong':
+      return { maxBetTurn: 16, earlyBirdMaxTurn: 6 };
     case 'werewolf': {
       const tableSize = Math.max(6, snapshot.tableSize ?? 6);
       return { maxBetTurn: tableSize + 4, earlyBirdMaxTurn: 4 };
@@ -131,9 +133,9 @@ function buildOptionSpecs(snapshot: ArenaSnapshot): RawOptionSpec[] {
     ];
   }
 
-  if (snapshot.gameId === 'tank' && slots.length >= 3) {
-    const accents: PredictionOption['accent'][] = ['red', 'blue', 'green'];
-    return slots.slice(0, 3).map((sl, idx) => ({
+  if ((snapshot.gameId === 'tank' && slots.length >= 3) || (snapshot.gameId === 'mahjong' && slots.length >= 4)) {
+    const accents: PredictionOption['accent'][] = ['red', 'blue', 'green', 'gold'];
+    return slots.slice(0, snapshot.gameId === 'mahjong' ? 4 : 3).map((sl, idx) => ({
       pick: sl.side,
       label: sl.name,
       sublabel: `${SIDE_CN[sl.side]} · ${sl.modelLabel}`,

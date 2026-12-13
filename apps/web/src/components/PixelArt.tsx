@@ -504,6 +504,15 @@ export const IconGitHub: React.FC<IconProps> = ({ size = 14 }) => (
   </svg>
 );
 
+export const IconMahjong: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="2" y="1" width="12" height="14" rx="1.5" fill="#f8f5e9" stroke="#243628" strokeWidth="1.2" />
+    <rect x="2" y="13" width="12" height="2" fill="#3b8c66" />
+    <rect x="7" y="3" width="2" height="8" fill="#b91c1c" />
+    <rect x="4" y="5" width="8" height="4" fill="none" stroke="#b91c1c" strokeWidth="1.4" />
+  </svg>
+);
+
 export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, size = 16 }) => {
   if (gameId === 'gomoku') return <IconGomoku size={size} />;
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;
@@ -511,5 +520,6 @@ export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, 
   if (gameId === 'tank') return <IconTank size={size} />;
   if (gameId === 'doudizhu') return <IconDoudizhu size={size} />;
   if (gameId === 'werewolf') return <IconWerewolf size={size} />;
+  if (gameId === 'mahjong') return <IconMahjong size={size} />;
   return <IconSword size={size} />;
 };

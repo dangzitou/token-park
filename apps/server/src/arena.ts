@@ -29,6 +29,7 @@ import {
   type StepActionMeta,
 } from '@token-park/shared';
 import { HttpPollAgentDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
+import { MAHJONG_REGION_PRESETS, normalizeMahjongRules } from '@token-park/games';
 import type { ParkDatabase } from './db.js';
 import { ArenaBench, buildSpectatorBoardSummary, type BenchSocketRateLimiter } from './bench.js';
 
@@ -135,6 +136,8 @@ export class ArenaRoom {
   private readonly supportsTimeControl: boolean;
   private timeControl: ArenaTimeControl | null;
   private readonly callbacks: ArenaRoomCallbacks;
+  private gameConfig: Record<string, unknown> | null = null;
+  private pendingGameConfig: Record<string, unknown> | null = null;
   private readonly humanDecisionTimeoutMs: number;
   private readonly humanRestDurationMs: number;
   public readonly bench: ArenaBench;
@@ -179,7 +182,13 @@ export class ArenaRoom {
     } else {
       this.timeControl = null;
     }
-    this.boardState = this.plugin.initState(this.supportedSides.slice(0, this.minPlayers));
+    if (plugin.id === 'mahjong') {
+      this.gameConfig = { ...MAHJONG_REGION_PRESETS.guobiao.rules } as unknown as Record<string, unknown>;
+    }
+    this.boardState = this.plugin.initState(
+      this.supportedSides.slice(0, this.minPlayers),
+      this.gameConfig ?? undefined,
+    );
     this.bench = new ArenaBench(
       this.plugin.id,
       () => this.getBenchContext(),
@@ -191,6 +200,37 @@ export class ArenaRoom {
 
   getMatchMeta(): { matchId: string; turn: number } {
     return { matchId: this.matchId, turn: this.turn };
+  }
+
+  getGameConfig(): Record<string, unknown> | null {
+    return this.gameConfig ? { ...this.gameConfig } : null;
+  }
+
+  setGameConfig(rawConfig: Record<string, unknown>): {
+    applied: 'immediate' | 'next_match';
+    gameConfig: Record<string, unknown>;
+  } {
+    const normalized =
+      this.plugin.id === 'mahjong'
+        ? ({ ...normalizeMahjongRules(rawConfig) } as unknown as Record<string, unknown>)
+        : { ...rawConfig };
+
+    if (this.phase === 'waiting') {
+      this.gameConfig = normalized;
+      this.pendingGameConfig = null;
+      const seated = this.activeSeatedSides();
+      this.boardState = this.plugin.initState(
+        seated.length >= this.requiredPlayers ? seated : this.supportedSides.slice(0, this.requiredPlayers),
+        this.gameConfig,
+      );
+      this.emitSnapshot();
+      this.callbacks.onBenchContext?.(this.getBenchContext());
+      return { applied: 'immediate', gameConfig: { ...this.gameConfig } };
+    }
+
+    this.pendingGameConfig = normalized;
+    this.emitSnapshot();
+    return { applied: 'next_match', gameConfig: { ...this.pendingGameConfig } };
   }
 
   getActiveFighterSocketIds(): string[] {
@@ -1058,6 +1098,8 @@ export class ArenaRoom {
       bench: this.bench.getSeats(),
       spectatorCount: this.spectatorCount,
       matchTokens: this.matchTokens,
+      ...(this.gameConfig ? { gameConfig: { ...this.gameConfig } } : {}),
+      ...(this.pendingGameConfig ? { pendingGameConfig: { ...this.pendingGameConfig } } : {}),
       boardState: this.boardState,
       lastEvents: this.lastEvents,
       winner: this.winner,
@@ -1577,8 +1619,13 @@ export class ArenaRoom {
         this.winReason = null;
         this.lastEvents = [];
         this.postMatchReflections = [];
+        if (this.pendingGameConfig) {
+          this.gameConfig = this.pendingGameConfig;
+          this.pendingGameConfig = null;
+        }
         this.boardState = this.plugin.initState(
           seated.length >= this.requiredPlayers ? seated : this.supportedSides.slice(0, this.requiredPlayers),
+          this.gameConfig ?? undefined,
         );
         this.emitSnapshot();
         this.callbacks.onBenchContext?.(this.getBenchContext());
@@ -1640,7 +1687,11 @@ export class ArenaRoom {
       this.commentary = [];
       this.secretCommentaryIds.clear();
       this.postMatchReflections = [];
-      this.boardState = this.plugin.initState(activeSides);
+      if (this.pendingGameConfig) {
+        this.gameConfig = this.pendingGameConfig;
+        this.pendingGameConfig = null;
+      }
+      this.boardState = this.plugin.initState(activeSides, this.gameConfig ?? undefined);
 
       for (const s of activeSides) {
         const drv = this.drivers[s]!;
