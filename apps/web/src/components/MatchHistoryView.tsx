@@ -27,6 +27,7 @@ const FILTER_OPTIONS = [
   { id: 'tank', label: '坦克' },
   { id: 'doudizhu', label: '斗地主' },
   { id: 'werewolf', label: '狼人杀' },
+  { id: 'mahjong', label: '麻将' },
 ];
 
 function sideLabel(side: Side): string {
@@ -80,7 +81,7 @@ export const MatchHistoryView: React.FC<Props> = ({
   onRefresh,
 }) => {
   const [extra, setExtra] = useState<MatchRecord | null>(null);
-  const [hideResults, setHideResults] = useState(true);
+  const [hideResults, setHideResults] = useState(false);
   const [missing, setMissing] = useState(false);
   const local = filtered.find(m => m.id === selectedMatchId);
   const selected = selectedMatchId ? local ?? (extra?.id === selectedMatchId ? extra : null) : filtered[0];
@@ -94,9 +95,11 @@ export const MatchHistoryView: React.FC<Props> = ({
       .catch(() => { if (!controller.signal.aborted) setMissing(true); });
     return () => controller.abort();
   }, [selectedMatchId, local, loading, error, extra?.id]);
-  const [watching, setWatching] = useState(Boolean(selectedMatchId));
+  const [watching, setWatching] = useState(false);
   const dialog = React.useRef<HTMLDialogElement>(null);
-  useEffect(() => setWatching(Boolean(selectedMatchId)), [selectedMatchId]);
+  useEffect(() => {
+    setWatching(false);
+  }, [selectedMatchId]);
   const fullscreen = watching && !!selected?.hasReplay;
   React.useLayoutEffect(() => {
     const player = dialog.current;
@@ -181,7 +184,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                   key={m.id}
                   type="button"
                   className={`history-row ${isSelected ? 'active' : ''}`}
-                  onClick={() => m.id === selectedMatchId && m.hasReplay ? setWatching(true) : onSelectMatch(m.id)}
+                  onClick={() => onSelectMatch(m.id)}
                 >
                   <div className="history-row-top">
                     <span className="history-row-game">
@@ -290,7 +293,16 @@ export const MatchHistoryView: React.FC<Props> = ({
               </div>
 
               {selected.hasReplay && (
-                <button className="px-btn replay-launch" onClick={() => selectedMatchId ? setWatching(true) : onSelectMatch(selected.id)}>
+                <button
+                  type="button"
+                  className="px-btn replay-launch"
+                  onClick={() => {
+                    if (selectedMatchId !== selected.id) {
+                      onSelectMatch(selected.id);
+                    }
+                    setWatching(true);
+                  }}
+                >
                   ▶ 打开大屏回放 · {selected.turnCount} 回合
                 </button>
               )}
