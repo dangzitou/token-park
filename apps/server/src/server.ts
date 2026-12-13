@@ -1344,6 +1344,16 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     },
   );
 
+  app.post<{ Params: { gameId: string }; Body: Record<string, unknown> }>(
+    '/api/arenas/:gameId/rules',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const result = arena.setGameConfig(req.body ?? {});
+      return { ok: true, ...result };
+    },
+  );
+
   app.post<{ Params: { gameId: string }; Body: ByokJoinPayload }>(
     '/api/arenas/:gameId/queue/byok',
     async (req, reply) => {

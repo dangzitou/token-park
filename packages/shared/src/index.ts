@@ -78,7 +78,7 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   maxTurns: number;
   turnTimeoutMs: number;
   demoStepDelayMs: number;
-  initState(activeSides?: Side[]): TState;
+  initState(activeSides?: Side[], config?: unknown): TState;
   getActiveSide(state: TState): Side | 'both' | 'all';
   getLegalActions(state: TState, side: Side): TAction[];
   serializeForLLM(state: TState, side: Side, legalActions: TAction[]): string;
@@ -221,6 +221,10 @@ export interface BenchContextPayload {
   winnerSides?: Side[];
   winReason: string | null;
   boardSummary: string;
+  /** Optional per-arena game rules/settings (e.g. regional Mahjong rules) */
+  gameConfig?: Record<string, unknown>;
+  /** Pending rules update queued while a match is in progress */
+  pendingGameConfig?: Record<string, unknown>;
   boardState: unknown;
   latestCommentary: CommentaryEntry[];
   seats: BenchSeat[];
@@ -265,6 +269,10 @@ export interface ArenaSnapshot {
   bench: BenchSeat[];
   spectatorCount: number;
   matchTokens: number;
+  /** Optional per-arena game rules/settings (e.g. regional Mahjong rules) */
+  gameConfig?: Record<string, unknown>;
+  /** Pending rules update queued while a match is in progress */
+  pendingGameConfig?: Record<string, unknown>;
   boardState: unknown;
   lastEvents: GameEvent[];
   winner: Side | 'draw' | null;

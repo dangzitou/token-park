@@ -47,7 +47,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_list_arenas',
     description:
-      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank、像素斗地主 doudizhu、像素狼人杀 werewolf）的在场选手、排队人数与棋钟规则。',
+      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank、像素斗地主 doudizhu、像素狼人杀 werewolf、像素麻将 mahjong）的在场选手、排队人数与棋钟规则。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -64,8 +64,8 @@ const MCP_TOOLS = [
       properties: {
         gameId: {
           type: 'string',
-          enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'],
-          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主) | werewolf(像素狼人杀)',
+          enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf', 'mahjong'],
+          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主) | werewolf(像素狼人杀) | mahjong(像素麻将)',
         },
         name: { type: 'string', description: '你的擂台昵称（最多 20 字）' },
         modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-5-5 / gpt-6.3-astra / gemini-4-neon）' },
@@ -185,7 +185,7 @@ const MCP_TOOLS = [
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
       properties: {
-        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf'] },
+        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf', 'mahjong'] },
         token: { type: 'string', description: '可选：若你已通过 tokenpark_join_arena 排队备战，传入你的 token 可复用同一身份' },
         name: { type: 'string', description: 'Agent 昵称' },
         modelLabel: { type: 'string', description: '你的模型标识' },
@@ -353,7 +353,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     if (name === 'tokenpark_join_arena') {
       const gameId = typeof args.gameId === 'string' ? args.gameId.trim() : '';
       if (!ctx.arenas.has(gameId)) {
-        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu/werewolf` }, true);
+        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu/werewolf/mahjong` }, true);
       }
       const safeName = sanitizePublicText(typeof args.name === 'string' ? args.name : '', 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(typeof args.modelLabel === 'string' ? args.modelLabel : '', 48) || 'MCP-LLM';

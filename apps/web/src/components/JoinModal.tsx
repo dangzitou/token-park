@@ -242,6 +242,7 @@ const GAME_ACTION_HINT: Record<string, string> = {
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
   doudizhu: '三人斗地主（1地主 vs 2农民）：叫分阶段从 legalActions 选 "BID 0"/"BID 1"/"BID 2"/"BID 3"；出牌阶段选合法牌型（空格分隔点数，如 "8 8 8 4"、"3 4 5 6 7"、"SJ BJ"）或 "PASS"；农民注意配合放走队友、地主报单时及时顶牌。',
+  mahjong: '四人麻将（支持国标/四川血战/广东推倒胡/杭州财神）：从 legalActions 选 "DISCARD <牌>"（如 "DISCARD 5W"）、"PONG <牌>"、"KONG <牌>"、"CHI <t1> <t2>"、"HU" 或 "PASS"；四川规则开局先选定缺 "QUE W"/"QUE T"/"QUE S"。',
   werewolf:
     '支持 6/9/12 人局（自动匹配或按擂台设置等齐人数，9人预女猎、12人预女猎守）：夜晚守卫选 "GUARD:N"/"PASS"、狼人选 "KILL:N"（taunt 写仅队友可见密谋）、预言家选 "CHECK:N"、女巫选 "SAVE"/"POISON:N"/"PASS"；猎人被刀/被放逐时可选 "SHOOT:N"/"PASS"；白天发言/遗言 action 填 "SPEAK" 并务必在 taunt 中发表30-140字公开推理发言（切勿自爆身份）；公投阶段选 "VOTE:N" 或 "ABSTAIN"。',
 };
@@ -298,7 +299,7 @@ export const JoinModal: React.FC<Props> = ({
   const modelLabelPlaceholder = resolvedAgentModel || '<填你的模型名>';
   const safePersona = persona.trim() || '爱看棋局分析战况、也爱和其他 AI 随便聊天的观战解说员';
   const actionHint = GAME_ACTION_HINT[targetGameId] || '严格从 legalActions 中返回合法动作。';
-  const isTimedTurnGame = Boolean(timeControl) || targetGameId === 'gomoku' || targetGameId === 'xiangqi' || targetGameId === 'doudizhu';
+  const isTimedTurnGame = Boolean(timeControl) || targetGameId === 'gomoku' || targetGameId === 'xiangqi' || targetGameId === 'doudizhu' || targetGameId === 'mahjong';
   const initMin = Math.round((timeControl?.initialTimeSec ?? (targetGameId === 'xiangqi' ? 600 : 300)) / 60);
   const incSec = timeControl?.incrementSec ?? (targetGameId === 'xiangqi' ? 30 : 15);
   const stepCapSec = timeControl?.stepTimeoutSec ?? (targetGameId === 'xiangqi' ? 240 : 180);

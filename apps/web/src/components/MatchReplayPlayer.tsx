@@ -4,6 +4,7 @@ import {
   type DoudizhuState,
   type GomokuState,
   type KofState,
+  type MahjongState,
   type TankState,
   type WerewolfState,
   type XiangqiState,
@@ -25,6 +26,7 @@ import { KofCanvas } from './KofCanvas';
 import { TankCanvas } from './TankCanvas';
 import { DoudizhuCanvas } from './DoudizhuCanvas';
 import { WerewolfCanvas } from './WerewolfCanvas';
+import { MahjongCanvas } from './MahjongCanvas';
 import { GameIcon, IconClock, IconScroll, PixelAvatar } from './PixelArt';
 
 interface Props {
@@ -350,6 +352,9 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
     if (replay.gameId === 'doudizhu') {
       return <DoudizhuCanvas state={currentBoardState as DoudizhuState} playerNames={playerNames} />;
     }
+    if (replay.gameId === 'mahjong') {
+      return <MahjongCanvas state={currentBoardState as MahjongState} playerNames={playerNames} />;
+    }
     if (replay.gameId === 'werewolf') {
       return (
         <WerewolfCanvas
@@ -397,7 +402,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
         <GameIcon gameId={match.gameId} size={18} />
         <span className="replay-match-title">{match.gameName} · {match.participants.map(p => p.name).join(' vs ')}</span>
         <span className="px-section-title">
-          {match.gameId === 'doudizhu' && <span className="replay-god-pill">上帝视角</span>}
+          {(match.gameId === 'doudizhu' || match.gameId === 'mahjong') && <span className="replay-god-pill">上帝视角</span>}
           {match.gameId === 'werewolf' && (
             <span className="ww-pov-toggle" style={{ marginLeft: 4 }}>
               <button

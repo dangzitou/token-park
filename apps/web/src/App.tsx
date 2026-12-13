@@ -22,7 +22,19 @@ import {
   type SpectatorProfile,
   type TurnRequestPayload,
 } from '@token-park/shared';
-import type { DoudizhuState, GomokuState, KofState, TankState, WerewolfState, XiangqiState } from '@token-park/games';
+import {
+  MAHJONG_REGION_PRESETS,
+  normalizeMahjongRules,
+  type DoudizhuState,
+  type GomokuState,
+  type KofState,
+  type MahjongRegion,
+  type MahjongRulesConfig,
+  type MahjongState,
+  type TankState,
+  type WerewolfState,
+  type XiangqiState,
+} from '@token-park/games';
 import {
   GameIcon,
   IconBench,
@@ -60,6 +72,8 @@ import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
 import { DoudizhuCanvas } from './components/DoudizhuCanvas';
 import { WerewolfCanvas } from './components/WerewolfCanvas';
+import { MahjongCanvas } from './components/MahjongCanvas';
+import { MahjongSettingsPopover } from './components/MahjongSettingsPopover';
 import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
 import { WerewolfSizeSettings } from './components/WerewolfSizeSettings';
@@ -186,6 +200,23 @@ function renderStageCanvas(
       />
     );
   }
+  if (arena.gameId === 'mahjong') {
+    return (
+      <MahjongCanvas
+        state={arena.boardState as MahjongState}
+        compact={compact}
+        playerNames={{
+          red: arena.slots?.red?.name ?? arena.red?.name,
+          blue: arena.slots?.blue?.name ?? arena.blue?.name,
+          green: arena.slots?.green?.name ?? arena.green?.name,
+          yellow: arena.slots?.yellow?.name,
+        }}
+        interactiveSide={!compact ? humanControl?.interactiveSide : null}
+        legalActions={!compact ? humanControl?.legalActions : undefined}
+        onMove={!compact ? humanControl?.onMove : undefined}
+      />
+    );
+  }
   return null;
 }
 
@@ -226,6 +257,18 @@ export const App: React.FC = () => {
   const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
   const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
   const dmSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [mjSettingsOpen, setMjSettingsOpen] = useState(false);
+  const mjSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [mjRulesSaving, setMjRulesSaving] = useState(false);
+  const [mjRulesNotice, setMjRulesNotice] = useState<string | null>(null);
+  const [mjLocalRules, setMjLocalRules] = useState<MahjongRulesConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('token_park_mahjong_rules');
+      return saved ? normalizeMahjongRules(JSON.parse(saved)) : MAHJONG_REGION_PRESETS.guobiao.rules;
+    } catch {
+      return MAHJONG_REGION_PRESETS.guobiao.rules;
+    }
+  });
   const danmakuOn = danmakuPrefs.enabled;
 
   const handleUpdateDanmakuPrefs = useCallback((patch: Partial<DanmakuPrefs>) => {
@@ -244,6 +287,58 @@ export const App: React.FC = () => {
   const handleCloseDmSettings = useCallback(() => {
     setDmSettingsOpen(false);
   }, []);
+
+  const activeMahjongRules: MahjongRulesConfig = useMemo(() => {
+    const mjArena = arenas.mahjong;
+    if (mjArena?.gameConfig) {
+      return normalizeMahjongRules(mjArena.gameConfig);
+    }
+    return mjLocalRules;
+  }, [arenas.mahjong, mjLocalRules]);
+
+  const applyMahjongRules = useCallback(async (nextRules: MahjongRulesConfig) => {
+    setMjLocalRules(nextRules);
+    try {
+      window.localStorage.setItem('token_park_mahjong_rules', JSON.stringify(nextRules));
+    } catch {
+      // ignore storage errors
+    }
+    setMjRulesSaving(true);
+    setMjRulesNotice(null);
+    try {
+      const res = await fetch('/api/arenas/mahjong/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextRules),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { applied?: 'immediate' | 'next_match' };
+        setMjRulesNotice(
+          data.applied === 'next_match'
+            ? '规则已保存，当前对局结束后下局自动生效'
+            : `已切换为「${MAHJONG_REGION_PRESETS[nextRules.region].name}」`,
+        );
+      }
+    } catch {
+      setMjRulesNotice('网络异常，规则已保存在本地');
+    } finally {
+      setMjRulesSaving(false);
+    }
+  }, []);
+
+  const handleSelectMahjongRegion = useCallback(
+    (region: MahjongRegion) => {
+      void applyMahjongRules({ ...MAHJONG_REGION_PRESETS[region].rules });
+    },
+    [applyMahjongRules],
+  );
+
+  const handleToggleMahjongRule = useCallback(
+    (patch: Partial<MahjongRulesConfig>) => {
+      void applyMahjongRules(normalizeMahjongRules({ ...activeMahjongRules, ...patch }));
+    },
+    [activeMahjongRules, applyMahjongRules],
+  );
   const [rightTab, setRightTab] = useState<'discussion' | 'predict' | 'stats'>('discussion');
   const [leaderboardSubTab, setLeaderboardSubTab] = useState<LeaderboardSubTab>('models');
   const [spectatorProfile, setSpectatorProfile] = useState<SpectatorProfile | null>(null);
@@ -872,6 +967,7 @@ export const App: React.FC = () => {
   const phaseLabel = (a: ArenaSnapshot) => {
     if (a.phase === 'playing') {
       if (a.gameId === 'doudizhu') return '斗地主中';
+      if (a.gameId === 'mahjong') return '搓麻将中';
       if (a.gameId === 'werewolf') return `${getArenaTableSize(a)}人狼人杀`;
       return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
     }
@@ -1166,6 +1262,23 @@ export const App: React.FC = () => {
             {danmakuOn ? <IconDanmakuOn size={14} /> : <IconDanmakuOff size={14} />}
             <span>{danmakuOn ? '弹幕开' : '弹幕关'}</span>
           </button>
+          {view === 'mahjong' && (
+            <button
+              ref={mjSettingsBtnRef}
+              type="button"
+              className={`px-stat-pill dm-settings-trigger ${mjSettingsOpen ? 'active' : ''}`}
+              title="麻将地区规则设置"
+              aria-label="麻将地区规则设置"
+              aria-expanded={mjSettingsOpen}
+              onClick={() => {
+                setDmSettingsOpen(false);
+                setMjSettingsOpen((v) => !v);
+              }}
+            >
+              <IconDanmakuSettings size={14} />
+              <span>{MAHJONG_REGION_PRESETS[activeMahjongRules.region].shortName}</span>
+            </button>
+          )}
           <button
             ref={dmSettingsBtnRef}
             type="button"
@@ -1173,7 +1286,10 @@ export const App: React.FC = () => {
             title="弹幕显示设置"
             aria-label="弹幕显示设置"
             aria-expanded={dmSettingsOpen}
-            onClick={() => setDmSettingsOpen((v) => !v)}
+            onClick={() => {
+              setMjSettingsOpen(false);
+              setDmSettingsOpen((v) => !v);
+            }}
           >
             <IconDanmakuSettings size={14} />
           </button>
@@ -1489,7 +1605,46 @@ export const App: React.FC = () => {
 
           {isArenaView && activeArena && (
             <>
-              {activeArena.maxPlayers > 3 ? (() => {
+              {activeArena.gameId === 'mahjong' ? (() => {
+                const mjPreset = MAHJONG_REGION_PRESETS[activeMahjongRules.region];
+                const mjWinds = ['东', '南', '西', '北'];
+                return (
+                  <div className="werewolf-roster-bar">
+                    <div className="werewolf-seats-grid tier-4">
+                      {ALL_SIDES.slice(0, 4).map((s, idx) => {
+                        const sl = getArenaSlots(activeArena)[s];
+                        const isTurn = activeArena.phase === 'playing' && activeArena.activeSide === s;
+                        return (
+                          <div
+                            key={s}
+                            className={`ww-seat-chip ${s} ${isTurn ? 'turn-active' : ''} ${sl ? '' : 'empty'}`}
+                            onClick={() => !sl && setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
+                          >
+                            <span className="ww-seat-num">{mjWinds[idx]}家</span>
+                            {sl ? (
+                              <>
+                                <PixelAvatar avatar={sl.avatar} size={18} />
+                                <span className="ww-seat-name">{sl.name}</span>
+                              </>
+                            ) : (
+                              <span className="ww-seat-empty">点击入座</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      className="vs-center ww-clock-btn"
+                      style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+                      title="点击设置麻将地区规则"
+                      onClick={() => setMjSettingsOpen((v) => !v)}
+                    >
+                      <span>{mjPreset.shortName} · 规则</span>
+                    </button>
+                  </div>
+                );
+              })() : activeArena.maxPlayers > 3 ? (() => {
                 const wwTableSize = getArenaTableSize(activeArena);
                 const tierBadge =
                   activeArena.fixedTable ? `已锁定 ${wwTableSize} 人局` :
@@ -2569,6 +2724,17 @@ export const App: React.FC = () => {
           handleCloseDmSettings();
           setClockTarget('werewolf');
         } : undefined}
+      />
+
+      <MahjongSettingsPopover
+        open={mjSettingsOpen}
+        anchorRef={mjSettingsBtnRef}
+        rules={activeMahjongRules}
+        pendingNotice={mjRulesNotice}
+        saving={mjRulesSaving}
+        onSelectRegion={handleSelectMahjongRegion}
+        onToggleRule={handleToggleMahjongRule}
+        onClose={() => setMjSettingsOpen(false)}
       />
 
       {joinModal && arenaList.length > 0 && (

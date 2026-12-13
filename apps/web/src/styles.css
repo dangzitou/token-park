@@ -628,6 +628,26 @@ canvas {
   gap: 5px;
 }
 
+.werewolf-seats-grid.tier-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.mj-rule-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #243628;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mj-rule-toggle.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .werewolf-seats-grid.tier-9 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
