@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Side } from '@token-park/shared';
 import type { GomokuState } from '@token-park/games';
 import { sfx } from '../utils/sfx';
+import { scaleCanvasForRetina } from '../utils/canvasScale';
 
 const GOMOKU_COLS = 'ABCDEFGHIJKLMNO';
 
@@ -49,7 +50,9 @@ export const GomokuCanvas: React.FC<Props> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.imageSmoothingEnabled = false;
+    const draw = () => {
+      scaleCanvasForRetina(canvas, ctx, pixelSize, pixelSize, compact);
+      ctx.imageSmoothingEnabled = false;
 
     // Warm wooden pixel board background
     ctx.fillStyle = '#dcb575';
@@ -170,6 +173,12 @@ export const GomokuCanvas: React.FC<Props> = ({
       ctx.lineTo(pad + last[1] * cell, pad + last[0] * cell);
       ctx.stroke();
     }
+    };
+
+    draw();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => draw()) : null;
+    ro?.observe(canvas);
+    return () => ro?.disconnect();
   }, [state, compact, pixelSize, size, pad, cell, canInteract, hoverCell, legalSet, interactiveSide]);
 
   const resolveCellFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): [number, number] | null => {
@@ -215,6 +224,7 @@ export const GomokuCanvas: React.FC<Props> = ({
       ref={canvasRef}
       width={pixelSize}
       height={pixelSize}
+      className="hd-canvas"
       onMouseMove={handleMouseMove}
       onMouseLeave={() => setHoverCell(null)}
       onClick={handleClick}

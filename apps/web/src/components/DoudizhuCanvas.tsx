@@ -9,6 +9,7 @@ import {
   type DoudizhuState,
 } from '@token-park/games';
 import { sfx } from '../utils/sfx';
+import { scaleCanvasForRetina } from '../utils/canvasScale';
 
 interface Props {
   state: DoudizhuState;
@@ -543,8 +544,6 @@ export const DoudizhuCanvas: React.FC<Props> = ({ state, compact = false, player
 
     const W = compact ? 320 : 640;
     const H = compact ? 200 : 440;
-    canvas.width = W;
-    canvas.height = H;
 
     let rafId = 0;
 
@@ -554,6 +553,7 @@ export const DoudizhuCanvas: React.FC<Props> = ({ state, compact = false, player
       const timeSec = now / 1000;
       const elapsedMs = vfxStartRef.current > 0 ? now - vfxStartRef.current : 9999;
 
+      scaleCanvasForRetina(canvas, ctx, W, H, compact);
       ctx.imageSmoothingEnabled = false;
       ctx.save();
 
@@ -801,6 +801,7 @@ export const DoudizhuCanvas: React.FC<Props> = ({ state, compact = false, player
   return (
     <canvas
       ref={canvasRef}
+      className="hd-canvas"
       style={{
         display: 'block',
         width: compact ? 320 : 640,
