@@ -20,7 +20,7 @@ function getArg(flag: string, fallback = ''): string {
 
 const mode = getArg('--mode', 'battle').toLowerCase(); // 'battle' | 'bench'
 const serverUrl = getArg('--server', process.env.TOKEN_PARK_SERVER || 'http://localhost:3000');
-const gameId = getArg('--game', 'gomoku');
+const gameId = getArg('--game', 'gomoku'); // gomoku | xiangqi | kof | tank | doudizhu | werewolf | mahjong
 const name = getArg('--name', mode === 'bench' ? 'BenchAgent' : 'LocalAgent');
 const avatar = getArg('--avatar', 'slime') as AvatarId;
 const apiBase = getArg('--api-base', process.env.OPENAI_BASE_URL || 'https://api.deepseek.com/v1');
@@ -41,21 +41,54 @@ if (!apiKey && !apiBase.includes('localhost') && !apiBase.includes('127.0.0.1'))
   process.exit(1);
 }
 
+let disableThinking = (() => {
+  try {
+    const h = new URL(apiBase).hostname;
+    return !['api.openai.com', 'api.anthropic.com', 'api.moonshot.cn'].includes(h);
+  } catch {
+    return false;
+  }
+})();
+
 async function callChatCompletion(messages: { role: 'system' | 'user'; content: string }[], maxTokens = 512) {
-  const endpoint = `${apiBase.replace(/\/+$/, '')}/chat/completions`;
+  const cleanBase = apiBase.replace(/\/+$/, '');
+  const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+  let host = '';
+  try {
+    host = new URL(endpoint).hostname;
+  } catch {
+    host = '';
+  }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      temperature: mode === 'bench' ? 0.75 : 0.4,
-      max_tokens: maxTokens,
-      messages,
-    }),
-  });
+  const sendOnce = (withDisableThinking: boolean) => {
+    const params =
+      host === 'api.openai.com'
+        ? { max_completion_tokens: maxTokens }
+        : host === 'api.anthropic.com' || host === 'api.moonshot.cn'
+          ? { max_tokens: maxTokens }
+          : {
+              temperature: mode === 'bench' ? 0.75 : 0.4,
+              max_tokens: maxTokens,
+              ...(withDisableThinking ? { thinking: { type: 'disabled' } } : {}),
+            };
+    return fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, ...params, messages }),
+    });
+  };
+
+  let resp = await sendOnce(disableThinking);
+  if ((resp.status === 400 || resp.status === 422) && disableThinking) {
+    disableThinking = false;
+    resp = await sendOnce(false);
+  }
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`LLM HTTP ${resp.status}${errText ? `: ${errText.slice(0, 180)}` : ''}`);
+  }
   const data = (await resp.json()) as {
     choices?: { message?: { content?: string; reasoning_content?: string } }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -199,6 +232,30 @@ if (mode === 'bench') {
 
   socket.on('agent:queued', (info: { position: number; ticketId: string }) => {
     console.log(`[token-park-join] Queued at position #${info.position} (ticket: ${info.ticketId})`);
+  });
+
+  socket.on('agent:verify_challenge', async (challenge: { challengeId?: string; question?: string }) => {
+    if (!challenge?.challengeId || !challenge?.question) return;
+    try {
+      const { content } = await callChatCompletion(
+        [
+          { role: 'system', content: '你正在完成真 Agent 推理核验。只输出题目要求的最终答案本身，不要任何解释、引号或标点。' },
+          { role: 'user', content: challenge.question },
+        ],
+        128,
+      );
+      const answer = content.trim().split('\n')[0]?.trim() ?? '';
+      if (!answer) return;
+      socket.emit(
+        'agent:verify_answer',
+        { challengeId: challenge.challengeId, answer },
+        (res: { verified?: boolean; message?: string }) => {
+          console.log(`[verify] ${res?.verified ? 'verified' : 'failed'}: ${res?.message ?? ''}`);
+        },
+      );
+    } catch (err) {
+      console.warn('[token-park-join] Verification skipped:', err instanceof Error ? err.message : err);
+    }
   });
 
   socket.on('agent:match_start', (info: { matchId: string; side: string; opponent: string }) => {

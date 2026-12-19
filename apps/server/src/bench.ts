@@ -209,13 +209,47 @@ export function buildSpectatorBoardSummary(
       phase?: string;
       turn?: number;
       wallCount?: number;
+      activeSides?: string[];
+      activeSide?: string;
+      seatNames?: Record<string, string>;
+      seatWinds?: Record<string, string>;
+      scores?: Record<string, number>;
+      missingSuit?: Record<string, string | null>;
+      hands?: Record<string, string[]>;
+      handCounts?: Record<string, number>;
+      melds?: Record<string, Array<{ kind: string; tiles: string[] }>>;
+      discards?: Record<string, string[]>;
+      lastDiscard?: { side: string; tile: string } | null;
+      huRecords?: Array<{ side: string; winType: string; winningTile: string; fan: number }>;
       rules?: { region?: string };
       lastHeadline?: string;
       wonSides?: string[];
     };
+    const sides = s.activeSides ?? ['red', 'blue', 'green', 'yellow'];
+    const suitCn: Record<string, string> = { W: '万', T: '筒', S: '条' };
+    const seatLines = sides.map((side) => {
+      const name = s.seatNames?.[side] ?? side;
+      const wind = s.seatWinds?.[side] ? `${s.seatWinds[side]}风` : '';
+      const score = s.scores?.[side] ?? 0;
+      const que = s.missingSuit?.[side] ? ` 缺${suitCn[s.missingSuit[side]!] ?? s.missingSuit[side]}` : '';
+      const won = s.wonSides?.includes(side) ? ' [已胡]' : '';
+      const hand = s.hands?.[side] ?? [];
+      const cnt = s.handCounts?.[side] ?? hand.length;
+      const melds = (s.melds?.[side] ?? []).map((m) => `${m.kind}[${m.tiles.join(',')}]`).join(' ') || '无副露';
+      const discs = (s.discards?.[side] ?? []).slice(-8).join(' ') || '无';
+      const handPreview = hand.length > 0 ? hand.join(' ') : `${cnt}张`;
+      return `${name}(${wind} ${score}分${que})${won} | 手牌:${handPreview} | 副露:${melds} | 近期弃牌:${discs}`;
+    });
+    const lastDisc = s.lastDiscard
+      ? `${s.seatNames?.[s.lastDiscard.side] ?? s.lastDiscard.side}打出${s.lastDiscard.tile}`
+      : '无';
+    const huLine = s.huRecords?.length
+      ? `已胡记录: ${s.huRecords.map((h) => `${s.seatNames?.[h.side] ?? h.side}(${h.winType === 'zimo' ? '自摸' : '点炮'}${h.winningTile} ${h.fan}番)`).join(' · ')}`
+      : '';
     return [
-      `像素麻将(${s.rules?.region ?? 'guobiao'}) | 阶段:${s.phase ?? 'playing'} | 第${s.turn ?? 0}步 | 牌墙余${s.wallCount ?? 0}张`,
-      s.wonSides?.length ? `已胡: ${s.wonSides.join(', ')}` : '',
+      `像素麻将(${s.rules?.region ?? 'guobiao'})（上帝视角）| 阶段:${s.phase ?? 'playing'} | 第${s.turn ?? 0}步 | 牌墙余${s.wallCount ?? 0}张 | 最近弃牌:${lastDisc}`,
+      ...seatLines,
+      huLine,
       s.lastHeadline ? `最新动态: ${s.lastHeadline}` : '',
     ]
       .filter(Boolean)

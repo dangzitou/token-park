@@ -13,7 +13,7 @@ describe('BYOK chat requests', () => {
     ['api.stepfun.com', { temperature: 0.4, max_tokens: 512, thinking: { type: 'disabled' } }],
   ] as const)('sends the full ID and compatible parameters for %s', async (host, settings) => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
-    const client = new ByokChat(`https://${host}/v1/`, model);
+    const client = new ByokChat(`https://${host}/v1/`, model, async (u) => u);
     await client.send('test', new AbortController().signal, options);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe(`https://${host}/v1/chat/completions`);
@@ -25,7 +25,7 @@ describe('BYOK chat requests', () => {
     const fetch = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response('', { status: 422 })).mockResolvedValue(new Response('{}'));
     const url = 'https://example.com/v1/chat/completions';
-    const client = new ByokChat(url, model);
+    const client = new ByokChat(url, model, async (u) => u);
     for (let i = 0; i < 2; i++) await client.send('test', new AbortController().signal, options);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(fetch.mock.calls[2][0]).toBe(url);

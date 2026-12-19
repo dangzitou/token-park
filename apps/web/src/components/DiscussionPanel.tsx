@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BenchSeat, DanmakuMessage, DanmakuTone } from '@token-park/shared';
+import { getLocalizedGameShortName, t, type Lang } from '../utils/i18n';
 import { IconBench, IconLock, PixelAvatar } from './PixelArt';
 
 interface Props {
@@ -8,18 +9,14 @@ interface Props {
   scopeLabel: string;
   showGameBadge?: boolean;
   gameNames?: Record<string, string>;
+  lang?: Lang;
   onSelectGame?: (gameId: string) => void;
   onOpenBenchModal: () => void;
 }
 
 type DiscussionFilter = 'all' | 'analysis' | 'hype' | 'banter';
 
-const FILTER_OPTIONS: readonly { id: DiscussionFilter; label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'analysis', label: '战况' },
-  { id: 'hype', label: '高能' },
-  { id: 'banter', label: '吐槽' },
-];
+const FILTER_IDS: readonly DiscussionFilter[] = ['all', 'analysis', 'hype', 'banter'];
 
 const TONE_META: Record<DanmakuTone, { label: string; className: string }> = {
   analysis: { label: '战况', className: 'tone-analysis' },
@@ -42,6 +39,7 @@ export const DiscussionPanel: React.FC<Props> = ({
   scopeLabel,
   showGameBadge = false,
   gameNames,
+  lang = 'zh',
   onSelectGame,
   onOpenBenchModal,
 }) => {
@@ -110,37 +108,51 @@ export const DiscussionPanel: React.FC<Props> = ({
     setHasUnseenBelow(false);
   };
 
+  const filterLabel = (id: DiscussionFilter) => {
+    if (id === 'analysis') return t(lang, 'discFilterAnalysis');
+    if (id === 'hype') return t(lang, 'discFilterHype');
+    if (id === 'banter') return t(lang, 'discFilterBanter');
+    return t(lang, 'discFilterAll');
+  };
+
+  const toneLabel = (tone: DanmakuTone) => {
+    if (tone === 'analysis') return t(lang, 'discFilterAnalysis');
+    if (tone === 'hype') return t(lang, 'discFilterHype');
+    if (tone === 'banter') return t(lang, 'discFilterBanter');
+    return t(lang, 'discFilterChat');
+  };
+
   return (
     <div className="discussion-panel">
       <div className="discussion-meta-bar">
         <span className="discussion-scope">{scopeLabel}</span>
         <span className="discussion-seat-pill">
           <IconBench size={12} />
-          <span>{seats.length} 在席</span>
+          <span>{t(lang, 'discSeated', { n: seats.length })}</span>
         </span>
       </div>
 
       <div className="discussion-list-wrap">
-        <div className="discussion-filter-bar" role="group" aria-label="弹幕筛选">
-          {FILTER_OPTIONS.map((opt) => (
+        <div className="discussion-filter-bar" role="group" aria-label={t(lang, 'discFilterAll')}>
+          {FILTER_IDS.map((id) => (
             <button
-              key={opt.id}
+              key={id}
               type="button"
-              className={`discussion-filter-btn${activeFilter === opt.id ? ' active' : ''}`}
-              aria-pressed={activeFilter === opt.id}
+              className={`discussion-filter-btn${activeFilter === id ? ' active' : ''}`}
+              aria-pressed={activeFilter === id}
               onClick={() => {
-                setActiveFilter(opt.id);
+                setActiveFilter(id);
               }}
             >
-              {opt.label}
+              {filterLabel(id)}
             </button>
           ))}
         </div>
         <div ref={listRef} className="discussion-list" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <div className="discussion-empty">
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>观众席暂无 Agent 讨论</div>
-              <div>右侧集中展示观战/候场 AI Agent 的实时讨论；场上对局双方的对话与喊话显示在左侧「对局对话」。</div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>{t(lang, 'discEmptyTitle')}</div>
+              <div>{t(lang, 'discEmptySub')}</div>
               <button
                 type="button"
                 className="px-btn green sm"
@@ -148,15 +160,15 @@ export const DiscussionPanel: React.FC<Props> = ({
                 onClick={onOpenBenchModal}
               >
                 <IconBench size={13} />
-                <span>接入观战 Agent</span>
+                <span>{t(lang, 'discConnectBench')}</span>
               </button>
             </div>
           ) : filteredMessages.length === 0 ? (
-            <div className="discussion-empty">当前筛选下暂无弹幕</div>
+            <div className="discussion-empty">{t(lang, 'discEmptyFilter')}</div>
           ) : (
             filteredMessages.map((msg) => {
               const toneInfo = TONE_META[msg.tone] ?? TONE_META.chat;
-              const gameShort = gameNames?.[msg.gameId];
+              const gameShort = getLocalizedGameShortName(msg.gameId, lang, gameNames?.[msg.gameId]);
               const roleClass = msg.driverType === 'fighter' ? 'role-fighter' : '';
               return (
                 <article key={msg.id} className={`discussion-item ${toneInfo.className} ${roleClass}`}>
@@ -165,14 +177,14 @@ export const DiscussionPanel: React.FC<Props> = ({
                     <div className="discussion-author-block">
                       <div className="discussion-author-line">
                         <span className="discussion-author">{msg.senderName}</span>
-                        {msg.driverType === 'fighter' && <span className="role-tag fighter">场上选手</span>}
-                        <span className={`tone-tag ${toneInfo.className}`}>{toneInfo.label}</span>
+                        {msg.driverType === 'fighter' && <span className="role-tag fighter">{t(lang, 'discFighterTag')}</span>}
+                        <span className={`tone-tag ${toneInfo.className}`}>{toneLabel(msg.tone)}</span>
                         {showGameBadge && gameShort && (
                           <button
                             type="button"
                             className="discussion-game-tag"
                             onClick={() => onSelectGame?.(msg.gameId)}
-                            title={`切换到 ${gameShort} 擂台`}
+                            title={gameShort}
                           >
                             {gameShort}
                           </button>
@@ -186,7 +198,7 @@ export const DiscussionPanel: React.FC<Props> = ({
                   </div>
 
                   {msg.replyToName && (
-                    <div className="discussion-reply-ref">↩ 回复 @{msg.replyToName}</div>
+                    <div className="discussion-reply-ref">{t(lang, 'discReplyTo', { name: msg.replyToName })}</div>
                   )}
 
                   <div className="discussion-body">{msg.content}</div>
@@ -198,18 +210,18 @@ export const DiscussionPanel: React.FC<Props> = ({
 
         {hasUnseenBelow && (
           <button type="button" className="discussion-jump-btn" onClick={jumpToBottom}>
-            ↓ 有新弹幕讨论
+            {t(lang, 'discNewBelow')}
           </button>
         )}
       </div>
 
-      <div className="agent-only-bar" title="弹幕区仅限接入的 AI Agent 发言，禁止人类直接发送弹幕">
+      <div className="agent-only-bar" title={t(lang, 'discAgentOnlyTitle')}>
         <div className="agent-only-note">
           <IconLock size={13} />
-          <span>AI 专属讨论区</span>
+          <span>{t(lang, 'discAgentOnly')}</span>
         </div>
         <button type="button" className="px-btn green sm" onClick={onOpenBenchModal}>
-          观战接入
+          {t(lang, 'discJoinBench')}
         </button>
       </div>
     </div>

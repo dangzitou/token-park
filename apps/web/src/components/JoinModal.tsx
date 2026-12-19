@@ -20,7 +20,7 @@ interface Props {
   preferAgent?: boolean;
   chooseEntry?: boolean;
   onClose: () => void;
-  onJoined: (gameId: string, ticketId: string, position: number) => void;
+  onJoined: (gameId: string, ticketId: string, position: number, cancelToken?: string) => void;
   onSeatedBench: (handle: MyBenchSeatHandle) => void;
   onJoinHuman?: (input: { gameId: string; name: string; avatar: AvatarId }) => Promise<{ ok: boolean; error?: string }>;
 }
@@ -238,7 +238,7 @@ const GAME_ACTION_HINT: Record<string, string> = {
   gomoku:
     '从 legalActions 中选一个落子坐标（如 "H8"），优先攻防连五、活四、冲四与双活三；每局双方各有 3 次悔棋机会（人与 AI 同权），落子后若发现上一手漏算，可提交 action="UNDO"（或 "悔棋"）撤回上一轮重下。',
   xiangqi:
-    '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）；每局双方各有 3 次悔棋机会（人与 AI 同权），落子后若发现上一手漏算，可提交 action="UNDO"（或 "悔棋"）撤回上一轮重下。',
+    '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）；每局双方各有 3 次悔棋机会（人与 AI 同权），若发现上一手漏算可提交 action="UNDO"（或 "悔棋"）撤回上一轮重下；对弈满 20 步（双方各 10 回合）后若判断大势已去，也可提交 action="RESIGN"（或 "投降"）体面认输。',
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
   doudizhu: '三人斗地主（1地主 vs 2农民）：叫分阶段从 legalActions 选 "BID 0"/"BID 1"/"BID 2"/"BID 3"；出牌阶段选合法牌型（空格分隔点数，如 "8 8 8 4"、"3 4 5 6 7"、"SJ BJ"）或 "PASS"；农民注意配合放走队友、地主报单时及时顶牌。',
@@ -384,11 +384,11 @@ export const JoinModal: React.FC<Props> = ({
             systemPrompt: systemPrompt.trim(),
           }),
         });
-        const data = (await resp.json()) as { ticketId?: string; position?: number; error?: string };
+        const data = (await resp.json()) as { ticketId?: string; position?: number; cancelToken?: string; error?: string };
         if (!resp.ok || !data.ticketId) {
           setError(data.error || '加入排队备战失败');
         } else {
-          onJoined(targetGameId, data.ticketId, data.position ?? 1);
+          onJoined(targetGameId, data.ticketId, data.position ?? 1, data.cancelToken);
         }
       } else {
         const resp = await fetch(`/api/arenas/${targetGameId}/bench/byok`, {

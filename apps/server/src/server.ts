@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
@@ -35,7 +36,7 @@ import {
   type WsBenchJoinPayload,
 } from '@token-park/shared';
 import { ParkDatabase } from './db.js';
-import { ByokDriver, HttpPollAgentDriver, WsAgentDriver } from './drivers.js';
+import { assertExternalHostSafe, ByokDriver, HttpPollAgentDriver, WsAgentDriver } from './drivers.js';
 import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
 import { BenchSocketRateLimiter } from './bench.js';
 import { registerMcpRoutes } from './mcp.js';
@@ -66,12 +67,77 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   const dataDir = options.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), 'data');
   const webDist = options.webDist ?? process.env.WEB_DIST ?? path.resolve(process.cwd(), 'apps/web/dist');
 
-  const app = Fastify({ logger: { level: options.logLevel ?? 'warn' } });
-  await app.register(cors, { origin: true });
+  const app = Fastify({ logger: { level: options.logLevel ?? 'warn' }, bodyLimit: 128 * 1024 });
+  const isProd = process.env.NODE_ENV === 'production';
+  const configuredOrigins = new Set(
+    (process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const adminToken = (process.env.ARENA_ADMIN_TOKEN ?? '').trim();
+
+  function isOriginAllowed(origin: string | undefined, hostHeader?: string | string[]): boolean {
+    if (!origin) return true;
+    if (!isProd) return true;
+    if (configuredOrigins.has(origin)) return true;
+    const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+    if (host) {
+      try {
+        if (new URL(origin).host === host) return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function hasValidAdminToken(req: { headers: Record<string, unknown> }): boolean {
+    if (!adminToken) return true;
+    const authHdr = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
+    const xAdmin = typeof req.headers['x-admin-token'] === 'string' ? req.headers['x-admin-token'].trim() : '';
+    const provided = bearer || xAdmin;
+    if (!provided) return false;
+    const a = Buffer.from(adminToken, 'utf8');
+    const b = Buffer.from(provided, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  await app.register(cors, {
+    hook: 'onRequest',
+    delegator: (req, cb) => {
+      cb(null, {
+        origin: (origin, ocb) => ocb(null, isOriginAllowed(origin, req.headers.host)),
+      });
+    },
+  });
+
+  app.addHook('onSend', async (req, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'SAMEORIGIN');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+    );
+    if (req.headers['x-forwarded-proto'] === 'https') {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    return payload;
+  });
 
   const db = new ParkDatabase(dataDir);
   const io = new SocketIOServer(app.server, {
-    cors: { origin: true },
+    cors: {
+      origin: (origin, cb) => cb(null, isOriginAllowed(origin)),
+    },
+    allowRequest: (req, cb) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      cb(null, isOriginAllowed(origin, req.headers.host));
+    },
+    maxHttpBufferSize: 128 * 1024,
     pingInterval: 25000,
     pingTimeout: 60000,
   });
@@ -307,7 +373,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             const settlement = db.settleMatchPredictions(
               record.gameId,
               record.id,
-              outcome.winningPick,
+              outcome.winningPicks ?? outcome.winningPick,
               outcome.winningLabel,
             );
             broadcastPredictionSummary(snap, true);
@@ -373,6 +439,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const viewer = humanViewers.get(socket.id);
       const arena = arenas.get('werewolf');
       if (!arena || viewer?.activeArena !== 'werewolf') return ack('请先进入狼人杀擂台');
+      const socketIp = getClientIp({
+        headers: (socket.handshake.headers ?? {}) as Record<string, unknown>,
+        ip: socket.handshake.address,
+        socket: { remoteAddress: socket.handshake.address },
+      });
+      if (!allowIpAction('ww_set_size', socketIp, 12, 60 * 1000, !isProd)) {
+        return ack('操作过于频繁，请稍后再试');
+      }
       ack(arena.setTableSize(viewer.viewerKey, size));
     });
 
@@ -472,8 +546,18 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         avatar,
         socket,
       );
+      let queued: { ticketId: string; position: number; cancelToken: string };
+      try {
+        queued = arena.enqueue(driver);
+      } catch (err) {
+        driver.dispose();
+        socket.emit('agent:error', {
+          code: 'QUEUE_FULL',
+          message: err instanceof Error ? err.message : '当前擂台排队人数已满，请稍后再试',
+        });
+        return;
+      }
       socketDrivers.set(socket.id, { gameId: payload.gameId, driver });
-      const queued = arena.enqueue(driver);
       const verificationChallenge = verificationStore.issue(driver.id);
       socket.emit('agent:queued', { ...queued, verificationChallenge });
       socket.emit('agent:verify_challenge', verificationChallenge);
@@ -602,8 +686,15 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         socket,
         'human',
       );
+      let queued: { ticketId: string; position: number; cancelToken: string };
+      try {
+        queued = arena.enqueue(driver);
+      } catch (err) {
+        driver.dispose();
+        cb?.({ ok: false, code: 'QUEUE_FULL', error: err instanceof Error ? err.message : '当前擂台排队人数已满，请稍后再试' });
+        return;
+      }
       socketDrivers.set(socket.id, { gameId, driver });
-      const queued = arena.enqueue(driver);
       const okRes = {
         ok: true,
         gameId,
@@ -1038,16 +1129,38 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   const spectatorRateBuckets = new Map<string, number[]>();
 
-  function getClientIp(req: { headers: Record<string, unknown>; ip?: string }): string {
-    const xff = req.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) {
-      return xff.split(',')[0]!.trim();
+  function isLoopbackAddress(addr: string | undefined): boolean {
+    if (!addr) return false;
+    return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  }
+
+  function getClientIp(req: {
+    headers: Record<string, unknown>;
+    ip?: string;
+    socket?: { remoteAddress?: string };
+  }): string {
+    const remoteAddr = req.socket?.remoteAddress;
+    const trustProxy = process.env.TRUST_PROXY === 'true' || isLoopbackAddress(remoteAddr);
+    if (trustProxy) {
+      const realIp = typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '';
+      if (realIp && net.isIP(realIp) !== 0) return realIp;
+      const xff = req.headers['x-forwarded-for'];
+      if (typeof xff === 'string' && xff.trim()) {
+        const hops = xff
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => net.isIP(s) !== 0);
+        for (let i = hops.length - 1; i >= 0; i--) {
+          if (!isLoopbackAddress(hops[i])) return hops[i]!;
+        }
+        if (hops.length > 0) return hops[hops.length - 1]!;
+      }
     }
-    return String(req.ip ?? 'unknown');
+    return String(remoteAddr ?? req.ip ?? 'unknown');
   }
 
   function allowIpAction(bucketKey: string, ip: string, maxCount: number, windowMs: number, bypassLocal = false): boolean {
-    if (bypassLocal && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')) {
+    if (!isProd && bypassLocal && isLoopbackAddress(ip)) {
       return true;
     }
     const now = Date.now();
@@ -1067,13 +1180,11 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     return true;
   }
 
-  function readSpectatorToken(req: { headers: Record<string, unknown>; body?: unknown; query?: unknown }): string {
+  function readSpectatorToken(req: { headers: Record<string, unknown>; body?: unknown }): string {
     const hdr = req.headers['x-spectator-token'];
     if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
     const body = (req.body ?? {}) as { token?: unknown };
     if (typeof body.token === 'string' && body.token.trim()) return body.token.trim();
-    const query = (req.query ?? {}) as { token?: unknown };
-    if (typeof query.token === 'string' && query.token.trim()) return query.token.trim();
     return '';
   }
 
@@ -1299,7 +1410,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     async (req, reply) => {
       const arena = arenas.get(req.params.gameId);
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const ip = getClientIp(req);
+      if (!allowIpAction('byok_bench', ip, 15, 60 * 1000, !isProd)) {
+        return reply.code(429).send({ error: '操作过于频繁，请稍后再试' });
+      }
       try {
+        if (typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()) {
+          await assertExternalHostSafe(req.body.baseUrl);
+        }
         const joined = arena.bench.joinByok({
           ...req.body,
           gameId: req.params.gameId,
@@ -1334,6 +1452,13 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   app.post<{ Params: { gameId: string }; Body: Partial<ArenaTimeControl> }>(
     '/api/arenas/:gameId/config',
     async (req, reply) => {
+      if (!hasValidAdminToken(req)) {
+        return reply.code(403).send({ error: '需要管理员凭证才能修改擂台配置' });
+      }
+      const ip = getClientIp(req);
+      if (!allowIpAction('arena_config', ip, 15, 60 * 1000, !isProd)) {
+        return reply.code(429).send({ error: '操作过于频繁，请稍后再试' });
+      }
       const arena = arenas.get(req.params.gameId);
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
       const timeControl = arena.setTimeControl(req.body ?? {});
@@ -1347,9 +1472,19 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   app.post<{ Params: { gameId: string }; Body: Record<string, unknown> }>(
     '/api/arenas/:gameId/rules',
     async (req, reply) => {
+      if (!hasValidAdminToken(req)) {
+        return reply.code(403).send({ error: '需要管理员凭证才能修改擂台规则' });
+      }
+      const ip = getClientIp(req);
+      if (!allowIpAction('arena_rules', ip, 15, 60 * 1000, !isProd)) {
+        return reply.code(429).send({ error: '操作过于频繁，请稍后再试' });
+      }
       const arena = arenas.get(req.params.gameId);
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
       const result = arena.setGameConfig(req.body ?? {});
+      if (!result) {
+        return reply.code(400).send({ error: '该擂台不支持自定义规则设置' });
+      }
       return { ok: true, ...result };
     },
   );
@@ -1359,6 +1494,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     async (req, reply) => {
       const arena = arenas.get(req.params.gameId);
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const ip = getClientIp(req);
+      if (!allowIpAction('byok_queue', ip, 15, 60 * 1000, !isProd)) {
+        return reply.code(429).send({ error: '操作过于频繁，请稍后再试' });
+      }
 
       const body = req.body;
       const safeName = sanitizePublicText(body?.name, 20);
@@ -1372,6 +1511,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
       const avatar: AvatarId = resolveAvatarId(body.avatar, 'whale');
       try {
+        await assertExternalHostSafe(body.baseUrl);
         const driver = new ByokDriver({
           id: `byok_${crypto.randomUUID().slice(0, 8)}`,
           name: safeName,
@@ -1385,7 +1525,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         const queued = arena.enqueue(driver);
         return reply.code(201).send(queued);
       } catch (err) {
-        return reply.code(400).send({ error: err instanceof Error ? err.message : '无效配置' });
+        const msg = err instanceof Error ? err.message : '无效配置';
+        const status = msg.includes('排队人数已满') ? 429 : 400;
+        return reply.code(status).send({ error: msg });
       }
     },
   );
@@ -1410,8 +1552,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       avatar,
       input.gameId,
     );
+    let queued: { ticketId: string; position: number; cancelToken: string };
+    try {
+      queued = arena.enqueue(driver);
+    } catch (err) {
+      driver.dispose();
+      throw err;
+    }
     httpAgents.set(token, { gameId: input.gameId, driver });
-    const queued = arena.enqueue(driver);
     const verificationChallenge = verificationStore.issue(driver.id);
     if (!arena.isFighterStartingNow(token)) {
       arena.bench.joinWs({
@@ -1540,19 +1688,27 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   app.post<{ Body: WsAgentJoinPayload }>('/api/agent/join', async (req, reply) => {
     const body = req.body;
     if (!arenas.has(body?.gameId)) return reply.code(404).send({ error: 'Arena not found' });
+    const ip = getClientIp(req);
+    if (!allowIpAction('agent_join', ip, 30, 60 * 1000, !isProd)) {
+      return reply.code(429).send({ error: '入队请求过于频繁，请稍后再试' });
+    }
     if (
       isGarbledText(body?.name, { strictName: true }) ||
       isGarbledText(body?.modelLabel, { strictName: true })
     ) {
       return reply.code(400).send({ code: 'GARBLED_TEXT', error: GARBLED_TEXT_ERROR });
     }
-    const joined = joinHttpAgent({
-      gameId: body.gameId,
-      name: body?.name || 'Agent',
-      modelLabel: body?.modelLabel || 'LLM-Agent',
-      avatar: resolveAvatarId(body?.avatar, 'star'),
-    });
-    return reply.code(201).send(joined);
+    try {
+      const joined = joinHttpAgent({
+        gameId: body.gameId,
+        name: body?.name || 'Agent',
+        modelLabel: body?.modelLabel || 'LLM-Agent',
+        avatar: resolveAvatarId(body?.avatar, 'star'),
+      });
+      return reply.code(201).send(joined);
+    } catch (err) {
+      return reply.code(429).send({ error: err instanceof Error ? err.message : '排队已满' });
+    }
   });
 
   app.get<{ Querystring: { token?: string; waitSec?: string; includeState?: string } }>(
@@ -1623,6 +1779,19 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             });
           }
           submitAction = 'UNDO';
+        } else if (arena.isResignKeyword(rawAction)) {
+          const check = arena.canSideResign(pending.side);
+          if (!check.ok) {
+            return reply.code(400).send({
+              ok: false,
+              code: 'RESIGN_UNAVAILABLE',
+              error: check.reason || '当前不可投降',
+              matchId: pending.matchId,
+              turn: pending.turn,
+              legalActions: pending.legalActions,
+            });
+          }
+          submitAction = 'RESIGN';
         } else {
           const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
           if (parsed === null) {
@@ -1698,6 +1867,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     async (req, reply) => {
       const arena = arenas.get(req.params.gameId);
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const provided = typeof req.headers['x-queue-token'] === 'string' ? req.headers['x-queue-token'] : undefined;
+      if (!arena.verifyQueueCancelToken(req.params.ticketId, provided)) {
+        return reply.code(403).send({ removed: false, error: '无权取消该排队席位（凭证不匹配）' });
+      }
       const removed = arena.removeFromQueue(req.params.ticketId);
       return { removed };
     },

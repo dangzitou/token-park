@@ -167,7 +167,7 @@ function buildOptionSpecs(snapshot: ArenaSnapshot): RawOptionSpec[] {
 export function resolvePredictionOutcome(
   snapshot: ArenaSnapshot,
   record?: MatchRecord | null,
-): { winningPick: string | 'draw'; winningLabel: string } {
+): { winningPick: string | 'draw'; winningPicks?: string[]; winningLabel: string } {
   const winnerSide = record?.winnerSide ?? snapshot.winner ?? 'draw';
   const winnerSides =
     record?.winnerSides && record.winnerSides.length > 0
@@ -214,9 +214,21 @@ export function resolvePredictionOutcome(
   }
 
   const slots = getActiveSlots(snapshot);
+  if (snapshot.gameId === 'mahjong' && winnerSides.length > 1) {
+    const labels = winnerSides.map((ws) => {
+      const winSlot = slots.find((s) => s.side === ws);
+      return winSlot ? winSlot.name : SIDE_CN[ws] ?? ws;
+    });
+    return {
+      winningPick: winnerSides[0]!,
+      winningPicks: [...winnerSides],
+      winningLabel: `${labels.join(' & ')} 胜`,
+    };
+  }
   const winSlot = slots.find((s) => s.side === winnerSide);
   return {
     winningPick: winnerSide,
+    winningPicks: [winnerSide],
     winningLabel: winSlot ? `${winSlot.name} 胜` : `${SIDE_CN[winnerSide] ?? winnerSide} 胜`,
   };
 }

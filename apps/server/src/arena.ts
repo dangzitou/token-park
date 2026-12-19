@@ -70,6 +70,7 @@ interface QueuedDriver {
 }
 
 const MAX_STRIKES = 3;
+const MAX_QUEUE_SIZE = 64;
 const SETTLE_MS = 5000;
 const POST_MATCH_TIMEOUT_MS = 30_000;
 const LATE_POST_MATCH_TTL_MS = 180_000;
@@ -101,6 +102,8 @@ export class ArenaRoom {
   private undoInterrupt: ((undoSide: Side) => void) | null = null;
   private readonly supportsUndo: boolean;
   private readonly maxUndosPerMatch = 3;
+  private readonly supportsAiResign: boolean;
+  private readonly minResignPlies = 20;
   private moveHistory: Array<{ boardState: unknown; turn: number; moverSide: Side; actionLabel: string; replaySeq: number }> = [];
   private pendingUndoNotices: Partial<Record<Side, string>> = {};
   private replayInitialState: unknown = null;
@@ -126,6 +129,7 @@ export class ArenaRoom {
 
   private drivers: Partial<Record<Side, AgentDriver | null>> = {};
   private tickets: Partial<Record<Side, string | null>> = {};
+  private ticketCancelTokens = new Map<string, string>();
   private slots: Partial<Record<Side, PlayerSlot | null>> = {};
   private queue: QueuedDriver[] = [];
   private spectatorCount = 0;
@@ -165,6 +169,7 @@ export class ArenaRoom {
     this.supportedSides = [...ALL_SIDES.slice(0, this.maxPlayers)];
     this.supportsTimeControl = plugin.turnMode === 'alternating';
     this.supportsUndo = plugin.id === 'xiangqi' || plugin.id === 'gomoku';
+    this.supportsAiResign = plugin.id === 'xiangqi';
     if (this.supportsTimeControl) {
       const isXiangqi = plugin.id === 'xiangqi';
       const isWerewolf = plugin.id === 'werewolf';
@@ -209,18 +214,17 @@ export class ArenaRoom {
   setGameConfig(rawConfig: Record<string, unknown>): {
     applied: 'immediate' | 'next_match';
     gameConfig: Record<string, unknown>;
-  } {
-    const normalized =
-      this.plugin.id === 'mahjong'
-        ? ({ ...normalizeMahjongRules(rawConfig) } as unknown as Record<string, unknown>)
-        : { ...rawConfig };
+  } | null {
+    if (this.plugin.id !== 'mahjong') {
+      return null;
+    }
+    const normalized = { ...normalizeMahjongRules(rawConfig) } as unknown as Record<string, unknown>;
 
-    if (this.phase === 'waiting') {
+    if (this.phase === 'waiting' && this.activeSeatedSides().length === 0) {
       this.gameConfig = normalized;
       this.pendingGameConfig = null;
-      const seated = this.activeSeatedSides();
       this.boardState = this.plugin.initState(
-        seated.length >= this.requiredPlayers ? seated : this.supportedSides.slice(0, this.requiredPlayers),
+        this.supportedSides.slice(0, this.requiredPlayers),
         this.gameConfig,
       );
       this.emitSnapshot();
@@ -284,6 +288,32 @@ export class ArenaRoom {
 
   isUndoKeyword(raw: string): boolean {
     return /^(?:UNDO|悔棋)$/i.test(raw.trim());
+  }
+
+  isResignKeyword(raw: string): boolean {
+    return /^(?:RESIGN|投降|认输|投子认输)$/i.test(raw.trim());
+  }
+
+  canSideResign(side: Side): { ok: boolean; reason?: string; currentPlies: number; minPlies: number } {
+    const currentPlies = this.moveHistory.length;
+    if (!this.supportsAiResign) {
+      return { ok: false, reason: '当前擂台不支持指令投降', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (this.phase !== 'playing') {
+      return { ok: false, reason: '当前未在对局中，不可投降', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (!this.slots[side]) {
+      return { ok: false, reason: '你当前不在场上', currentPlies, minPlies: this.minResignPlies };
+    }
+    if (currentPlies < this.minResignPlies) {
+      return {
+        ok: false,
+        reason: `中国象棋需至少对弈满 ${this.minResignPlies} 步（双方各 ${Math.ceil(this.minResignPlies / 2)} 回合）才可认输投降，当前第 ${currentPlies} 步，请继续对弈`,
+        currentPlies,
+        minPlies: this.minResignPlies,
+      };
+    }
+    return { ok: true, currentPlies, minPlies: this.minResignPlies };
   }
 
   canSideUndo(side: Side): { ok: boolean; reason?: string; remaining?: number } {
@@ -931,8 +961,13 @@ export class ArenaRoom {
     this.ensureHumanRedSide();
   }
 
-  enqueue(driver: AgentDriver): { ticketId: string; position: number } {
+  enqueue(driver: AgentDriver): { ticketId: string; position: number; cancelToken: string } {
+    if (this.queue.length >= MAX_QUEUE_SIZE) {
+      throw new Error('当前擂台排队人数已满，请稍后再试');
+    }
     const ticketId = `t_${crypto.randomUUID().slice(0, 8)}`;
+    const cancelToken = `ct_${crypto.randomBytes(16).toString('hex')}`;
+    this.ticketCancelTokens.set(ticketId, cancelToken);
     if (this.fixedTable && !this.fixedTable.startsAt) this.fixedTable.expiresAt = Date.now() + TABLE_IDLE_MS;
     const entry: QueuedDriver = { ticketId, driver, joinedAt: Date.now() };
 
@@ -973,13 +1008,23 @@ export class ArenaRoom {
       this.callbacks.onBenchContext?.(this.getBenchContext());
     }
     this.notifyWaiter();
-    return { ticketId, position: Math.max(1, pos) };
+    return { ticketId, position: Math.max(1, pos), cancelToken };
+  }
+
+  verifyQueueCancelToken(ticketId: string, providedToken?: string): boolean {
+    const expected = this.ticketCancelTokens.get(ticketId);
+    if (!expected || !providedToken) return false;
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(providedToken.trim(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   }
 
   removeFromQueue(ticketId: string): boolean {
     if (this.phase === 'waiting') {
       for (const side of this.supportedSides) {
         if (this.tickets[side] === ticketId && this.drivers[side]) {
+          this.ticketCancelTokens.delete(ticketId);
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
@@ -991,6 +1036,7 @@ export class ArenaRoom {
 
     const idx = this.queue.findIndex((q) => q.ticketId === ticketId);
     if (idx === -1) return false;
+    this.ticketCancelTokens.delete(ticketId);
     const [removed] = this.queue.splice(idx, 1);
     removed.driver.dispose();
     this.emitSnapshot();
@@ -1001,6 +1047,8 @@ export class ArenaRoom {
     if (this.phase === 'waiting') {
       for (const side of this.supportedSides) {
         if (this.drivers[side]?.id === driverId) {
+          const ticket = this.tickets[side];
+          if (ticket) this.ticketCancelTokens.delete(ticket);
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
@@ -1013,8 +1061,19 @@ export class ArenaRoom {
     const idx = this.queue.findIndex((q) => q.driver.id === driverId);
     if (idx !== -1) {
       const [removed] = this.queue.splice(idx, 1);
+      this.ticketCancelTokens.delete(removed.ticketId);
       removed.driver.dispose();
       this.emitSnapshot();
+    }
+    if (this.ticketCancelTokens.size > 512) {
+      const liveTickets = new Set<string>();
+      for (const s of this.supportedSides) {
+        if (this.tickets[s]) liveTickets.add(this.tickets[s]!);
+      }
+      for (const q of this.queue) liveTickets.add(q.ticketId);
+      for (const t of this.ticketCancelTokens.keys()) {
+        if (!liveTickets.has(t)) this.ticketCancelTokens.delete(t);
+      }
     }
   }
 
@@ -1181,6 +1240,9 @@ export class ArenaRoom {
     const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
     const effectiveTimeoutMs = tc ? Math.max(5000, Math.min(remainingClockMs, stepCapMs)) : stepCapMs;
     const undoCheck = this.supportsUndo ? this.canSideUndo(side) : { ok: false, remaining: 0 };
+    const resignCheck = this.supportsAiResign
+      ? this.canSideResign(side)
+      : { ok: false, currentPlies: 0, minPlies: 0 };
     const undoNotice = this.pendingUndoNotices[side];
     if (undoNotice) {
       delete this.pendingUndoNotices[side];
@@ -1194,7 +1256,7 @@ export class ArenaRoom {
       this.matchId,
       this.turn + 1,
       effectiveTimeoutMs,
-      tc || this.supportsUndo
+      tc || this.supportsUndo || this.supportsAiResign
         ? {
             ...(tc
               ? {
@@ -1209,6 +1271,13 @@ export class ArenaRoom {
                   maxUndos: this.maxUndosPerMatch,
                   canUndo: undoCheck.ok,
                   ...(undoNotice ? { undoNotice } : {}),
+                }
+              : {}),
+            ...(this.supportsAiResign
+              ? {
+                  canResign: resignCheck.ok,
+                  resignMinPlies: resignCheck.minPlies,
+                  currentPlies: resignCheck.currentPlies,
                 }
               : {}),
           }
@@ -1232,6 +1301,54 @@ export class ArenaRoom {
       if (undoRes.ok) {
         slot.strikes = 0;
         return { action: 'UNDO', forfeited: false, undone: true, meta: { playerName: slot.name } };
+      }
+    }
+
+    if (this.supportsAiResign && res.rawAction && this.isResignKeyword(res.rawAction)) {
+      const check = this.canSideResign(side);
+      if (check.ok) {
+        if (tc) {
+          slot.clockMs = Math.max(0, remainingClockMs - res.latencyMs);
+          slot.overtimeBankMs = slot.clockMs;
+        }
+        const cleanThought = res.thought && !isGarbledText(res.thought) ? res.thought : '评估局势大势已去，选择投子认输';
+        const cleanTaunt = res.taunt && !isGarbledText(res.taunt) ? res.taunt : '这盘大势已去，我投子认输，甘拜下风！';
+        this.pushCommentary({
+          side,
+          speaker: slot.name,
+          avatar: slot.avatar,
+          thought: cleanThought,
+          taunt: cleanTaunt,
+          turn: this.turn + 1,
+          tokens: res.tokens,
+        });
+        this.replayFrames.push({
+          seq: this.replayFrames.length + 1,
+          turn: this.turn + 1,
+          kind: 'speech',
+          actors: [
+            {
+              side,
+              playerName: slot.name,
+              avatar: slot.avatar,
+              action: 'RESIGN',
+              thought: cleanThought,
+              taunt: cleanTaunt,
+              tokens: res.tokens,
+              latencyMs: res.latencyMs,
+            },
+          ],
+          note: `${this.sideLabel(side)} ${slot.name} 投子认输`,
+          timestamp: Date.now(),
+        });
+        return {
+          action: 'RESIGN',
+          forfeited: true,
+          forfeitReason: '投子认输',
+          tokens: res.tokens,
+          latencyMs: res.latencyMs,
+          meta: { thought: cleanThought, taunt: cleanTaunt, playerName: slot.name },
+        };
       }
     }
 

@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import type { ArenaSnapshot, TurnRequestPayload } from '@token-park/shared';
 import { mahjongPlugin, type MahjongState } from '@token-park/games';
+import { ParkDatabase } from '../src/db.js';
+import { resolvePredictionOutcome } from '../src/predictions.js';
 import { createParkServer, type ParkServerInstance } from '../src/server.js';
 
 function waitForEvent<T>(socket: Socket, event: string, timeoutMs = 15_000): Promise<T> {
@@ -152,4 +154,70 @@ describe('Mahjong Full-Stack 4-Player & Regional Rules E2E Integration', () => {
       expect(finalBoard.missingSuit[s]).toBeTruthy();
     }
   }, 35_000);
+
+  it('settles Mahjong Blood Battle predictions for every winning side in winnerSides', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'token-park-mj-pred-'));
+    const db = new ParkDatabase(tmp);
+    try {
+      const sA = db.ensureSpectator(undefined, 'BetRed');
+      const sB = db.ensureSpectator(undefined, 'BetBlue');
+      const sC = db.ensureSpectator(undefined, 'BetGreen');
+      db.placePredictionBet({
+        token: sA.token,
+        matchId: 'mj_blood_1',
+        gameId: 'mahjong',
+        gameName: '像素麻将',
+        pick: 'red',
+        pickLabel: 'East',
+        amount: 100,
+        lockedOdds: 2.0,
+        earlyBird: false,
+      });
+      db.placePredictionBet({
+        token: sB.token,
+        matchId: 'mj_blood_1',
+        gameId: 'mahjong',
+        gameName: '像素麻将',
+        pick: 'blue',
+        pickLabel: 'South',
+        amount: 100,
+        lockedOdds: 2.0,
+        earlyBird: false,
+      });
+      db.placePredictionBet({
+        token: sC.token,
+        matchId: 'mj_blood_1',
+        gameId: 'mahjong',
+        gameName: '像素麻将',
+        pick: 'green',
+        pickLabel: 'West',
+        amount: 100,
+        lockedOdds: 2.0,
+        earlyBird: false,
+      });
+
+      const snap = {
+        gameId: 'mahjong',
+        winner: 'red',
+        winnerSides: ['red', 'blue'],
+        slots: {
+          red: { side: 'red', name: 'East', modelLabel: 'm1', avatar: 'bot' },
+          blue: { side: 'blue', name: 'South', modelLabel: 'm2', avatar: 'fox' },
+          green: { side: 'green', name: 'West', modelLabel: 'm3', avatar: 'star' },
+          yellow: { side: 'yellow', name: 'North', modelLabel: 'm4', avatar: 'whale' },
+        },
+      } as unknown as ArenaSnapshot;
+
+      const outcome = resolvePredictionOutcome(snap);
+      expect(outcome.winningPicks).toEqual(['red', 'blue']);
+      const settled = db.settleMatchPredictions('mahjong', 'mj_blood_1', outcome.winningPicks!, outcome.winningLabel);
+      expect(settled?.winnerCount).toBe(2);
+      expect(db.getSpectatorProfile(sA.token)?.wonBets).toBe(1);
+      expect(db.getSpectatorProfile(sB.token)?.wonBets).toBe(1);
+      expect(db.getSpectatorProfile(sC.token)?.lostBets).toBe(1);
+    } finally {
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

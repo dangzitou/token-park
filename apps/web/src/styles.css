@@ -52,6 +52,11 @@ body,
   }
 }
 
+:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
 svg,
 canvas {
   image-rendering: pixelated;
@@ -1546,6 +1551,27 @@ canvas {
   left: 3%;
 }
 
+.danmaku-layer.danmaku-zone-mahjong.danmaku-area-safe {
+  top: 14%;
+  right: 12%;
+  bottom: 58%;
+  left: 12%;
+}
+
+.danmaku-layer.danmaku-zone-mahjong.danmaku-area-half {
+  top: 14%;
+  right: 10%;
+  bottom: 40%;
+  left: 10%;
+}
+
+.danmaku-layer.danmaku-zone-mahjong.danmaku-area-full {
+  top: 10%;
+  right: 4%;
+  bottom: 12%;
+  left: 4%;
+}
+
 .danmaku-layer.danmaku-zone-default.danmaku-area-safe {
   top: 6%;
   right: 3%;
@@ -1690,7 +1716,12 @@ canvas {
   text-overflow: ellipsis;
 }
 
-.danmaku-pill > svg,
+.danmaku-pill > :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+svg,
 .dm-badge-fighter,
 .dm-game,
 .dm-name,
@@ -3561,6 +3592,13 @@ canvas.hd-canvas,
     bottom: 60%;
   }
 
+  .danmaku-layer.danmaku-zone-mahjong.danmaku-area-safe {
+    top: 12%;
+    right: 8%;
+    bottom: 62%;
+    left: 8%;
+  }
+
   .danmaku-layer.danmaku-zone-lobby.danmaku-area-safe,
   .danmaku-layer.danmaku-zone-lobby.danmaku-area-half {
     height: 88px;
@@ -4908,7 +4946,17 @@ canvas.hd-canvas,
   .view-history .history-layout { grid-template-columns: minmax(0,1fr); }
 }
 @media (max-width: 370px) {
-  .park-nav .px-tab svg, .park-nav .gold, .lobby-title svg, .view-lobby .px-section-title svg { display: none; }
+  .park-nav .px-tab :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+svg, .park-nav .gold, .lobby-title :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+svg, .view-lobby .px-section-title svg { display: none; }
   .spot-actions .px-btn { padding: 6px 3px; }
 }
 .archive-share label {

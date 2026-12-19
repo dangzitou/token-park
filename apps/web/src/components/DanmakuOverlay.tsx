@@ -50,7 +50,7 @@ const SEED_MAX_COUNT = 3;
 const SEED_STAGGER_MS = 850;
 const REDUCED_MOTION_GC_MS = 4200;
 
-const KNOWN_ZONE_GAMES = new Set(['doudizhu', 'kof', 'tank', 'gomoku', 'xiangqi', 'werewolf']);
+const KNOWN_ZONE_GAMES = new Set(['doudizhu', 'kof', 'tank', 'gomoku', 'xiangqi', 'werewolf', 'mahjong']);
 
 const DENSITY_CONFIG: Record<
   DanmakuDensity,

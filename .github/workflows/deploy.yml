@@ -78,6 +78,7 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
             echo "Deployment secrets not configured; skipping deploy."
@@ -87,13 +88,20 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::DEPLOY_KNOWN_HOSTS secret not set; falling back to ssh-keyscan."
+            ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          fi
 
       - name: Upload and zero-disruption deploy
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_OWNER: ${{ secrets.DEPLOY_OWNER || '' }}
+          HEALTH_URL: ${{ secrets.HEALTH_URL || '' }}
           FORCE_RESTART: ${{ inputs.force_restart || 'false' }}
           DRAIN_TIMEOUT_SEC: ${{ inputs.drain_timeout_sec || '900' }}
         run: |
@@ -103,10 +111,19 @@ jobs:
           PORT="${DEPLOY_PORT:-22}"
           scp -i ~/.ssh/deploy_key -P "$PORT" release.tar.gz "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/token-park-release.tar.gz"
           ssh -i ~/.ssh/deploy_key -p "$PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "FORCE_RESTART='${FORCE_RESTART}' DRAIN_TIMEOUT_SEC='${DRAIN_TIMEOUT_SEC}' bash -s" <<'REMOTE_EOF'
+            "FORCE_RESTART='${FORCE_RESTART}' DRAIN_TIMEOUT_SEC='${DRAIN_TIMEOUT_SEC}' DEPLOY_OWNER='${DEPLOY_OWNER:-${DEPLOY_USER}}' HEALTH_URL='${HEALTH_URL}' bash -s" <<'REMOTE_EOF'
             set -euo pipefail
             STAGE_DIR="/tmp/token-park-staging"
             APP_DIR="/opt/token-park/app"
+            OWNER="${DEPLOY_OWNER:-ubuntu}"
+
+            probe_health() {
+              if [ -n "$HEALTH_URL" ]; then
+                curl -sf "$HEALTH_URL"
+              else
+                curl -sf http://127.0.0.1/api/health || curl -sf http://127.0.0.1:3000/api/health
+              fi
+            }
 
             cleanup() {
               rm -rf "$STAGE_DIR" /tmp/token-park-release.tar.gz
@@ -137,9 +154,24 @@ jobs:
               # Prune stale hashed assets no longer in the new bundle
               if command -v rsync >/dev/null 2>&1; then
                 sudo rsync -a --delete "$STAGE_DIR/web/" "$APP_DIR/web/"
+              else
+                node -e '
+                  const fs = require("node:fs");
+                  const path = require("node:path");
+                  const [src, dst] = process.argv.slice(1);
+                  const prune = (s, d) => {
+                    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+                      const sp = path.join(s, entry.name);
+                      const dp = path.join(d, entry.name);
+                      if (!fs.existsSync(sp)) fs.rmSync(dp, { recursive: true, force: true });
+                      else if (entry.isDirectory()) prune(sp, dp);
+                    }
+                  };
+                  prune(src, dst);
+                ' "$STAGE_DIR/web" "$APP_DIR/web"
               fi
-              sudo chown -R ubuntu:ubuntu /opt/token-park
-              curl -sf http://127.0.0.1/api/health
+              sudo chown -R "${OWNER}:${OWNER}" /opt/token-park
+              probe_health
               echo ""
               echo "[Deploy] Frontend hot-swap complete (0 disconnects, 0 restarts)."
               exit 0
@@ -147,7 +179,7 @@ jobs:
 
             # 2. Backend changed: enter Graceful Drain mode via SIGUSR2 so active matches finish naturally!
             if [ "$FORCE_RESTART" != "true" ] && [ "$SERVICE_ACTIVE" = "active" ]; then
-              HEALTH_JSON="$(curl -sf http://127.0.0.1/api/health 2>/dev/null || echo '{}')"
+              HEALTH_JSON="$(probe_health 2>/dev/null || echo '{}')"
               SUPPORTS_DRAIN="$(node -e 'const d = JSON.parse(process.argv[1] || "{}"); console.log(typeof d.draining === "boolean" ? "yes" : "no");' "$HEALTH_JSON")"
 
               if [ "$SUPPORTS_DRAIN" = "yes" ]; then
@@ -157,7 +189,7 @@ jobs:
 
                 DEADLINE=$(( $(date +%s) + ${DRAIN_TIMEOUT_SEC:-900} ))
                 while true; do
-                  H="$(curl -sf http://127.0.0.1/api/health 2>/dev/null || echo '{}')"
+                  H="$(probe_health 2>/dev/null || echo '{}')"
                   ACTIVE_INFO="$(node -e 'const d = JSON.parse(process.argv[1] || "{}"); console.log(`${d.activeMatches ?? 0}|${(d.busyArenas || []).join(",")}`);' "$H")"
                   ACTIVE_COUNT="${ACTIVE_INFO%%|*}"
                   BUSY_LIST="${ACTIVE_INFO#*|}"
@@ -179,23 +211,48 @@ jobs:
               fi
             fi
 
-            # 3. Install new server + web bundle and restart cleanly
+            # 3. Install new server + web bundle with backup and automatic rollback on failed healthcheck
+            if [ -f "$APP_DIR/server.cjs" ]; then
+              sudo cp -a "$APP_DIR/server.cjs" "$APP_DIR/server.cjs.bak"
+            fi
             sudo cp -a "$STAGE_DIR/server.cjs" "$APP_DIR/server.cjs.new"
             sudo mv "$APP_DIR/server.cjs.new" "$APP_DIR/server.cjs"
-            sudo rm -rf "$APP_DIR/web.new"
+            sudo rm -rf "$APP_DIR/web.new" "$APP_DIR/web.bak"
             sudo cp -a "$STAGE_DIR/web" "$APP_DIR/web.new"
-            sudo rm -rf "$APP_DIR/web.old"
             if [ -d "$APP_DIR/web" ]; then
-              sudo mv "$APP_DIR/web" "$APP_DIR/web.old"
+              sudo mv "$APP_DIR/web" "$APP_DIR/web.bak"
             fi
             sudo mv "$APP_DIR/web.new" "$APP_DIR/web"
-            sudo rm -rf "$APP_DIR/web.old"
-            sudo chown -R ubuntu:ubuntu /opt/token-park
+            sudo chown -R "${OWNER}:${OWNER}" /opt/token-park
 
             sudo systemctl daemon-reload
             sudo systemctl restart token-park.service
-            sleep 2
-            curl -sf http://127.0.0.1/api/health
+
+            HEALTH_OK="no"
+            for attempt in 1 2 3 4 5; do
+              sleep 2
+              if probe_health; then
+                HEALTH_OK="yes"
+                break
+              fi
+              echo "[Deploy] Healthcheck attempt ${attempt}/5 failed, retrying..."
+            done
+
+            if [ "$HEALTH_OK" != "yes" ]; then
+              echo "[Deploy] Healthcheck FAILED — rolling back to previous release!"
+              if [ -f "$APP_DIR/server.cjs.bak" ]; then
+                sudo mv "$APP_DIR/server.cjs.bak" "$APP_DIR/server.cjs"
+              fi
+              if [ -d "$APP_DIR/web.bak" ]; then
+                sudo rm -rf "$APP_DIR/web"
+                sudo mv "$APP_DIR/web.bak" "$APP_DIR/web"
+              fi
+              sudo chown -R "${OWNER}:${OWNER}" /opt/token-park
+              sudo systemctl restart token-park.service || true
+              exit 1
+            fi
+
+            sudo rm -rf "$APP_DIR/server.cjs.bak" "$APP_DIR/web.bak"
             echo ""
             echo "[Deploy] Backend restart complete."
           REMOTE_EOF

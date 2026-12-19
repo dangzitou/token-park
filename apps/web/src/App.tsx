@@ -63,6 +63,7 @@ import { sfx } from './utils/sfx';
 import {
   LANG_OPTIONS,
   MAHJONG_REGION_I18N,
+  getHtmlLang,
   getLocalizedGameName,
   getLocalizedGameShortName,
   loadLang,
@@ -262,7 +263,7 @@ export const App: React.FC = () => {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [joinModal, setJoinModal] = useState<{ gameId: string; role: JoinRole; agent?: boolean } | null>(null);
   const [clockTarget, setClockTarget] = useState<string | null>(null);
-  const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
+  const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string; cancelToken?: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
   const [soundOn, setSoundOn] = useState(true);
   const [lang, setLang] = useState<Lang>(() => loadLang());
@@ -270,6 +271,11 @@ export const App: React.FC = () => {
     setLang(next);
     saveLang(next);
   }, []);
+  useEffect(() => {
+    document.documentElement.lang = getHtmlLang(lang);
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta) descMeta.setAttribute('content', t(lang, 'metaDesc'));
+  }, [lang]);
   const [werewolfBlindView, setWerewolfBlindView] = useState(false);
   const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
   const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
@@ -985,7 +991,7 @@ export const App: React.FC = () => {
     if (a.phase === 'playing') {
       if (a.gameId === 'doudizhu') return t(lang, 'phaseDoudizhu');
       if (a.gameId === 'mahjong') return t(lang, 'phaseMahjong');
-      if (a.gameId === 'werewolf') return `${getArenaTableSize(a)}人狼人杀`;
+      if (a.gameId === 'werewolf') return t(lang, 'phaseWerewolfLive', { n: getArenaTableSize(a) });
       return a.maxPlayers >= 3 && a.green ? t(lang, 'phaseThreeWay') : t(lang, 'phasePlaying');
     }
     if (a.phase === 'settling') return t(lang, 'phaseSettling');
@@ -1070,7 +1076,10 @@ export const App: React.FC = () => {
 
   const handleLeaveQueue = async () => {
     if (!myTicket) return;
-    await fetch(`/api/arenas/${myTicket.gameId}/queue/${myTicket.ticketId}`, { method: 'DELETE' });
+    await fetch(`/api/arenas/${myTicket.gameId}/queue/${myTicket.ticketId}`, {
+      method: 'DELETE',
+      headers: myTicket.cancelToken ? { 'x-queue-token': myTicket.cancelToken } : undefined,
+    });
     setMyTicket(null);
   };
 
@@ -1550,8 +1559,9 @@ export const App: React.FC = () => {
                 <button className="px-btn green sm" onClick={() => setJoinModal({ gameId: 'gomoku', role: 'battle', agent: true })}>接入 Agent</button>
               </div>
               <div className="lobby-stage-wrap">
-                <FeaturedMatch live={live} liveCanvas={live && renderStageCanvas(live, true)}
+                <FeaturedMatch live={live} liveCanvas={live && renderStageCanvas(live, true, undefined, false, lang)}
                   total={stats?.totalMatches ?? 0}
+                  lang={lang}
                   watch={id => live ? setView(live.gameId as ViewMode) : showHistory(id)}
                 />
                 <div className="arena-heading">
@@ -1604,6 +1614,7 @@ export const App: React.FC = () => {
               predictors={stats?.predictorLeaderboard ?? []}
               spectatorProfile={spectatorProfile}
               gameList={arenaList.map((a) => ({ gameId: a.gameId, shortName: a.shortName }))}
+              lang={lang}
               onClaimCheckin={() => void handleClaimCheckin()}
               onJumpToPredict={() => {
                 const live = arenaList.find((a) => a.phase === 'playing');
@@ -1622,6 +1633,7 @@ export const App: React.FC = () => {
               gameFilter={historyFilter}
               selectedMatchId={selectedMatchId}
               gameNames={gameNamesMap}
+              lang={lang}
               total={historyTotal}
               error={historyError}
               page={page}
@@ -2619,9 +2631,10 @@ export const App: React.FC = () => {
             <DiscussionPanel
               messages={discussionMessages}
               seats={discussionSeats}
-              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}观众席` : '全园观众讨论'}
+              scopeLabel={isArenaView && activeArena ? `${getLocalizedGameShortName(activeArena.gameId, lang, activeArena.shortName)}` : t(lang, 'navLobby')}
               showGameBadge={!isArenaView}
               gameNames={gameNamesMap}
+              lang={lang}
               onSelectGame={(gid) => setView(gid as ViewMode)}
               onOpenBenchModal={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'spectate' })}
             />
@@ -2778,8 +2791,8 @@ export const App: React.FC = () => {
           preferAgent={joinModal.agent}
           chooseEntry={view === 'lobby' && !joinModal.agent && joinModal.role === 'battle'}
           onClose={() => setJoinModal(null)}
-          onJoined={(gameId, ticketId) => {
-            setMyTicket({ gameId, ticketId });
+          onJoined={(gameId, ticketId, _pos, cancelToken) => {
+            setMyTicket({ gameId, ticketId, cancelToken });
             setJoinModal(null);
             setView(gameId as ViewMode);
           }}
@@ -2807,7 +2820,7 @@ export const App: React.FC = () => {
             </div>
 
             {clockTarget === 'werewolf' ? (
-              <WerewolfSizeSettings arena={arenas[clockTarget]} socket={socket} now={nowMs} />
+              <WerewolfSizeSettings arena={arenas[clockTarget]} socket={socket} now={nowMs} lang={lang} />
             ) : (
             <div className="px-field">
               <label>经典象棋赛制一键预设</label>

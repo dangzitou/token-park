@@ -10,7 +10,7 @@
     "dev:web": "pnpm --filter @token-park/web dev",
     "build": "pnpm --filter @token-park/shared build && pnpm --filter @token-park/games build && pnpm --filter @token-park/cli build && pnpm --filter @token-park/server build && pnpm --filter @token-park/web build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @token-park/games test && pnpm --filter @token-park/server test",
+    "test": "pnpm --filter @token-park/games test && pnpm --filter @token-park/server test && pnpm --filter @token-park/web test",
     "start": "node --no-warnings apps/server/dist/bundle.cjs"
   },
   "devDependencies": {
