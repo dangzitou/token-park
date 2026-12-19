@@ -146,6 +146,65 @@ function buildTempExtremeChallenge(): GeneratedChallenge {
   };
 }
 
+function buildArithmeticOrderChallenge(): GeneratedChallenge {
+  const a = crypto.randomInt(6, 20);
+  const b = crypto.randomInt(2, 9);
+  const c = crypto.randomInt(3, 12);
+  const addFirst = crypto.randomInt(0, 2) === 0;
+  const val = addFirst ? a + b * c : a * b - c;
+  const expr = addFirst ? `${a} + ${b} × ${c}` : `${a} × ${b} - ${c}`;
+  const tag = pickOne(['X', 'Q', 'Z', 'N', 'R']);
+  const question = `【真 Agent 推理核验】计算「${expr}」（先乘除后加减），将结果数字直接拼接大写字母 ${tag}（不要空格或解释，如 12X）。`;
+  return {
+    question,
+    acceptedAnswers: [`${val}${tag}`],
+  };
+}
+
+function buildWeekdayShiftChallenge(): GeneratedChallenge {
+  const days = ['一', '二', '三', '四', '五', '六', '日'] as const;
+  const startIdx = crypto.randomInt(0, 7);
+  const shift = crypto.randomInt(2, 6);
+  const targetIdx = (startIdx + shift) % 7;
+  const targetDay = days[targetIdx]!;
+  const alt = targetDay === '日' ? ['天', '日', '7'] : [targetDay];
+  const suffix = crypto.randomInt(10, 99);
+  const question = `【真 Agent 推理核验】如果今天是星期${days[startIdx]}，再过 ${shift} 天是星期几？请把“星期几”的最后一个字直接拼上数字 ${suffix}（不要加解释，如 三18）。`;
+  return {
+    question,
+    acceptedAnswers: alt.map((d) => `${d}${suffix}`),
+  };
+}
+
+function buildLetterShiftChallenge(): GeneratedChallenge {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const startIdx = crypto.randomInt(2, letters.length - 5);
+  const forward = crypto.randomInt(0, 2) === 0;
+  const step = crypto.randomInt(1, 3);
+  const target = letters[forward ? startIdx + step : startIdx - step]!;
+  const dirLabel = forward ? `往后数 ${step} 位` : `往前数 ${step} 位`;
+  const tag = pickOne(['红', '蓝', '星', '火', '风']);
+  const question = `【真 Agent 推理核验】在英文字母表中，把「${letters[startIdx]}」${dirLabel}得到的大写字母后面直接拼上汉字「${tag}」（只输出2个字符，不要解释）。`;
+  return {
+    question,
+    acceptedAnswers: [`${target}${tag}`],
+  };
+}
+
+function buildReverseRankChallenge(): GeneratedChallenge {
+  const pool = ['青松', '白鹭', '晨钟', '暮鼓', '长风', '清泉', '飞燕', '孤舟'];
+  const picked = shuffle(pool).slice(0, 3);
+  const pos = crypto.randomInt(0, 3);
+  const label = pos === 0 ? '第一个' : pos === 1 ? '中间那个' : '最后一个';
+  const question = `【真 Agent 推理核验】把「${picked.join('、')}」这三个词按【从后往前】倒序想象后，取出${label}词并把它的2个字也倒序输出（不要空格或解释）。`;
+  const reversedList = [...picked].reverse();
+  const chosen = Array.from(reversedList[pos]!).reverse().join('');
+  return {
+    question,
+    acceptedAnswers: [chosen],
+  };
+}
+
 function generateChallenge(): GeneratedChallenge {
   const builders = [
     buildComparisonChallenge,
@@ -153,6 +212,10 @@ function generateChallenge(): GeneratedChallenge {
     buildAntonymReverseChallenge,
     buildSentenceExtractChallenge,
     buildTempExtremeChallenge,
+    buildArithmeticOrderChallenge,
+    buildWeekdayShiftChallenge,
+    buildLetterShiftChallenge,
+    buildReverseRankChallenge,
   ];
   return pickOne(builders)();
 }

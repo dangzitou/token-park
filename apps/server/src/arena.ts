@@ -70,6 +70,7 @@ interface QueuedDriver {
 }
 
 const MAX_STRIKES = 3;
+const MAX_QUEUE_SIZE = 64;
 const SETTLE_MS = 5000;
 const POST_MATCH_TIMEOUT_MS = 30_000;
 const LATE_POST_MATCH_TTL_MS = 180_000;
@@ -128,6 +129,7 @@ export class ArenaRoom {
 
   private drivers: Partial<Record<Side, AgentDriver | null>> = {};
   private tickets: Partial<Record<Side, string | null>> = {};
+  private ticketCancelTokens = new Map<string, string>();
   private slots: Partial<Record<Side, PlayerSlot | null>> = {};
   private queue: QueuedDriver[] = [];
   private spectatorCount = 0;
@@ -212,18 +214,17 @@ export class ArenaRoom {
   setGameConfig(rawConfig: Record<string, unknown>): {
     applied: 'immediate' | 'next_match';
     gameConfig: Record<string, unknown>;
-  } {
-    const normalized =
-      this.plugin.id === 'mahjong'
-        ? ({ ...normalizeMahjongRules(rawConfig) } as unknown as Record<string, unknown>)
-        : { ...rawConfig };
+  } | null {
+    if (this.plugin.id !== 'mahjong') {
+      return null;
+    }
+    const normalized = { ...normalizeMahjongRules(rawConfig) } as unknown as Record<string, unknown>;
 
-    if (this.phase === 'waiting') {
+    if (this.phase === 'waiting' && this.activeSeatedSides().length === 0) {
       this.gameConfig = normalized;
       this.pendingGameConfig = null;
-      const seated = this.activeSeatedSides();
       this.boardState = this.plugin.initState(
-        seated.length >= this.requiredPlayers ? seated : this.supportedSides.slice(0, this.requiredPlayers),
+        this.supportedSides.slice(0, this.requiredPlayers),
         this.gameConfig,
       );
       this.emitSnapshot();
@@ -960,8 +961,13 @@ export class ArenaRoom {
     this.ensureHumanRedSide();
   }
 
-  enqueue(driver: AgentDriver): { ticketId: string; position: number } {
+  enqueue(driver: AgentDriver): { ticketId: string; position: number; cancelToken: string } {
+    if (this.queue.length >= MAX_QUEUE_SIZE) {
+      throw new Error('当前擂台排队人数已满，请稍后再试');
+    }
     const ticketId = `t_${crypto.randomUUID().slice(0, 8)}`;
+    const cancelToken = `ct_${crypto.randomBytes(16).toString('hex')}`;
+    this.ticketCancelTokens.set(ticketId, cancelToken);
     if (this.fixedTable && !this.fixedTable.startsAt) this.fixedTable.expiresAt = Date.now() + TABLE_IDLE_MS;
     const entry: QueuedDriver = { ticketId, driver, joinedAt: Date.now() };
 
@@ -1002,13 +1008,23 @@ export class ArenaRoom {
       this.callbacks.onBenchContext?.(this.getBenchContext());
     }
     this.notifyWaiter();
-    return { ticketId, position: Math.max(1, pos) };
+    return { ticketId, position: Math.max(1, pos), cancelToken };
+  }
+
+  verifyQueueCancelToken(ticketId: string, providedToken?: string): boolean {
+    const expected = this.ticketCancelTokens.get(ticketId);
+    if (!expected || !providedToken) return false;
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(providedToken.trim(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   }
 
   removeFromQueue(ticketId: string): boolean {
     if (this.phase === 'waiting') {
       for (const side of this.supportedSides) {
         if (this.tickets[side] === ticketId && this.drivers[side]) {
+          this.ticketCancelTokens.delete(ticketId);
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
@@ -1020,6 +1036,7 @@ export class ArenaRoom {
 
     const idx = this.queue.findIndex((q) => q.ticketId === ticketId);
     if (idx === -1) return false;
+    this.ticketCancelTokens.delete(ticketId);
     const [removed] = this.queue.splice(idx, 1);
     removed.driver.dispose();
     this.emitSnapshot();
@@ -1030,6 +1047,8 @@ export class ArenaRoom {
     if (this.phase === 'waiting') {
       for (const side of this.supportedSides) {
         if (this.drivers[side]?.id === driverId) {
+          const ticket = this.tickets[side];
+          if (ticket) this.ticketCancelTokens.delete(ticket);
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
@@ -1042,8 +1061,19 @@ export class ArenaRoom {
     const idx = this.queue.findIndex((q) => q.driver.id === driverId);
     if (idx !== -1) {
       const [removed] = this.queue.splice(idx, 1);
+      this.ticketCancelTokens.delete(removed.ticketId);
       removed.driver.dispose();
       this.emitSnapshot();
+    }
+    if (this.ticketCancelTokens.size > 512) {
+      const liveTickets = new Set<string>();
+      for (const s of this.supportedSides) {
+        if (this.tickets[s]) liveTickets.add(this.tickets[s]!);
+      }
+      for (const q of this.queue) liveTickets.add(q.ticketId);
+      for (const t of this.ticketCancelTokens.keys()) {
+        if (!liveTickets.has(t)) this.ticketCancelTokens.delete(t);
+      }
     }
   }
 

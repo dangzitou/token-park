@@ -314,7 +314,7 @@ export class ParkDatabase {
 
   recordMatch(input: MatchRecordInput): MatchRecord {
     const now = Date.now();
-    const today = new Date(now).toISOString().slice(0, 10);
+    const today = getBeijingDateKey(now);
 
     const participants: MatchParticipantRecord[] =
       input.participants && input.participants.length > 0
@@ -355,138 +355,6 @@ export class ParkDatabase {
        WHERE name = ?`,
     );
 
-    if (participants.length > 2) {
-      const rowsBySide = new Map<Side, LeaderboardRow>();
-      for (const p of participants) {
-        rowsBySide.set(p.side, this.ensurePlayer(p.name, p.modelLabel, p.avatar));
-      }
-
-      if (input.winnerSide === 'draw') {
-        const avgElo =
-          participants.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / participants.length;
-        for (const p of participants) {
-          const row = rowsBySide.get(p.side)!;
-          const { winnerDelta } = computeEloDelta(row.elo, avgElo, true);
-          updatePlayer.run(
-            p.modelLabel,
-            p.avatar,
-            Math.max(800, row.elo + winnerDelta),
-            row.wins,
-            row.losses,
-            row.draws + 1,
-            Math.max(row.bestStreak, p.streak),
-            row.tokensUsed + p.tokensUsed,
-            now,
-            p.name,
-          );
-        }
-      } else {
-        const winners = participants.filter((p) => resolvedWinnerSides.includes(p.side));
-        const losers = participants.filter((p) => !resolvedWinnerSides.includes(p.side));
-        const avgWinnerElo =
-          winners.length > 0
-            ? winners.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / winners.length
-            : 1200;
-        const avgLoserElo =
-          losers.length > 0
-            ? losers.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / losers.length
-            : 1200;
-
-        for (const p of winners) {
-          const row = rowsBySide.get(p.side)!;
-          const { winnerDelta } = computeEloDelta(row.elo, avgLoserElo, false);
-          updatePlayer.run(
-            p.modelLabel,
-            p.avatar,
-            row.elo + winnerDelta,
-            row.wins + 1,
-            row.losses,
-            row.draws,
-            Math.max(row.bestStreak, p.streak),
-            row.tokensUsed + p.tokensUsed,
-            now,
-            p.name,
-          );
-        }
-        for (const p of losers) {
-          const row = rowsBySide.get(p.side)!;
-          const { loserDelta } = computeEloDelta(avgWinnerElo, row.elo, false);
-          updatePlayer.run(
-            p.modelLabel,
-            p.avatar,
-            Math.max(800, row.elo + loserDelta),
-            row.wins,
-            row.losses + 1,
-            row.draws,
-            Math.max(row.bestStreak, p.streak),
-            row.tokensUsed + p.tokensUsed,
-            now,
-            p.name,
-          );
-        }
-      }
-    } else {
-      const redRow = this.ensurePlayer(input.red.name, input.red.modelLabel, input.red.avatar);
-      const blueRow = this.ensurePlayer(input.blue.name, input.blue.modelLabel, input.blue.avatar);
-
-      let redElo = redRow.elo;
-      let blueElo = blueRow.elo;
-      let redWins = redRow.wins;
-      let redLosses = redRow.losses;
-      let redDraws = redRow.draws;
-      let blueWins = blueRow.wins;
-      let blueLosses = blueRow.losses;
-      let blueDraws = blueRow.draws;
-
-      const eloSide =
-        input.eloWinnerSide ?? (input.winnerSide === 'blue' ? 'blue' : input.winnerSide === 'draw' ? 'draw' : 'red');
-      if (eloSide === 'red') {
-        const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, false);
-        redElo += winnerDelta;
-        blueElo = Math.max(800, blueElo + loserDelta);
-        redWins += 1;
-        blueLosses += 1;
-      } else if (eloSide === 'blue') {
-        const { winnerDelta, loserDelta } = computeEloDelta(blueRow.elo, redRow.elo, false);
-        blueElo += winnerDelta;
-        redElo = Math.max(800, redElo + loserDelta);
-        blueWins += 1;
-        redLosses += 1;
-      } else {
-        const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, true);
-        redElo += winnerDelta;
-        blueElo += loserDelta;
-        redDraws += 1;
-        blueDraws += 1;
-      }
-
-      updatePlayer.run(
-        input.red.modelLabel,
-        input.red.avatar,
-        redElo,
-        redWins,
-        redLosses,
-        redDraws,
-        Math.max(redRow.bestStreak, input.red.streak),
-        redRow.tokensUsed + input.red.tokensUsed,
-        now,
-        input.red.name,
-      );
-
-      updatePlayer.run(
-        input.blue.modelLabel,
-        input.blue.avatar,
-        blueElo,
-        blueWins,
-        blueLosses,
-        blueDraws,
-        Math.max(blueRow.bestStreak, input.blue.streak),
-        blueRow.tokensUsed + input.blue.tokensUsed,
-        now,
-        input.blue.name,
-      );
-    }
-
     const winnerName =
       input.winnerName ??
       (input.winnerSide === 'blue'
@@ -502,37 +370,181 @@ export class ParkDatabase {
     const maxTurns = input.maxTurns ?? 0;
     const boardSummary = input.boardSummary ?? '';
 
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO matches
-         (id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        input.id,
-        input.gameId,
-        input.gameName,
-        participants.find((p) => p.side === 'red')?.name ?? input.red.name,
-        participants.find((p) => p.side === 'blue')?.name ?? input.blue.name,
-        input.winnerSide,
-        JSON.stringify(resolvedWinnerSides),
-        winnerName,
-        loserName,
-        input.winReason,
-        input.totalTokens,
-        turnCount,
-        maxTurns,
-        boardSummary,
-        JSON.stringify(participants),
-        now,
-      );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (participants.length > 2) {
+        const rowsBySide = new Map<Side, LeaderboardRow>();
+        for (const p of participants) {
+          rowsBySide.set(p.side, this.ensurePlayer(p.name, p.modelLabel, p.avatar));
+        }
 
-    this.db
-      .prepare(
-        `INSERT INTO daily_tokens (date, tokens, matches) VALUES (?, ?, 1)
-         ON CONFLICT(date) DO UPDATE SET tokens = tokens + excluded.tokens, matches = matches + 1`,
-      )
-      .run(today, input.totalTokens);
+        if (input.winnerSide === 'draw') {
+          const avgElo =
+            participants.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / participants.length;
+          for (const p of participants) {
+            const row = rowsBySide.get(p.side)!;
+            const { winnerDelta } = computeEloDelta(row.elo, avgElo, true);
+            updatePlayer.run(
+              p.modelLabel,
+              p.avatar,
+              Math.max(800, row.elo + winnerDelta),
+              row.wins,
+              row.losses,
+              row.draws + 1,
+              Math.max(row.bestStreak, p.streak),
+              row.tokensUsed + p.tokensUsed,
+              now,
+              p.name,
+            );
+          }
+        } else {
+          const winners = participants.filter((p) => resolvedWinnerSides.includes(p.side));
+          const losers = participants.filter((p) => !resolvedWinnerSides.includes(p.side));
+          const avgWinnerElo =
+            winners.length > 0
+              ? winners.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / winners.length
+              : 1200;
+          const avgLoserElo =
+            losers.length > 0
+              ? losers.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / losers.length
+              : 1200;
+
+          for (const p of winners) {
+            const row = rowsBySide.get(p.side)!;
+            const { winnerDelta } = computeEloDelta(row.elo, avgLoserElo, false);
+            updatePlayer.run(
+              p.modelLabel,
+              p.avatar,
+              row.elo + winnerDelta,
+              row.wins + 1,
+              row.losses,
+              row.draws,
+              Math.max(row.bestStreak, p.streak),
+              row.tokensUsed + p.tokensUsed,
+              now,
+              p.name,
+            );
+          }
+          for (const p of losers) {
+            const row = rowsBySide.get(p.side)!;
+            const { loserDelta } = computeEloDelta(avgWinnerElo, row.elo, false);
+            updatePlayer.run(
+              p.modelLabel,
+              p.avatar,
+              Math.max(800, row.elo + loserDelta),
+              row.wins,
+              row.losses + 1,
+              row.draws,
+              Math.max(row.bestStreak, p.streak),
+              row.tokensUsed + p.tokensUsed,
+              now,
+              p.name,
+            );
+          }
+        }
+      } else {
+        const redRow = this.ensurePlayer(input.red.name, input.red.modelLabel, input.red.avatar);
+        const blueRow = this.ensurePlayer(input.blue.name, input.blue.modelLabel, input.blue.avatar);
+
+        let redElo = redRow.elo;
+        let blueElo = blueRow.elo;
+        let redWins = redRow.wins;
+        let redLosses = redRow.losses;
+        let redDraws = redRow.draws;
+        let blueWins = blueRow.wins;
+        let blueLosses = blueRow.losses;
+        let blueDraws = blueRow.draws;
+
+        const eloSide =
+          input.eloWinnerSide ?? (input.winnerSide === 'blue' ? 'blue' : input.winnerSide === 'draw' ? 'draw' : 'red');
+        if (eloSide === 'red') {
+          const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, false);
+          redElo += winnerDelta;
+          blueElo = Math.max(800, blueElo + loserDelta);
+          redWins += 1;
+          blueLosses += 1;
+        } else if (eloSide === 'blue') {
+          const { winnerDelta, loserDelta } = computeEloDelta(blueRow.elo, redRow.elo, false);
+          blueElo += winnerDelta;
+          redElo = Math.max(800, redElo + loserDelta);
+          blueWins += 1;
+          redLosses += 1;
+        } else {
+          const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, true);
+          redElo += winnerDelta;
+          blueElo += loserDelta;
+          redDraws += 1;
+          blueDraws += 1;
+        }
+
+        updatePlayer.run(
+          input.red.modelLabel,
+          input.red.avatar,
+          redElo,
+          redWins,
+          redLosses,
+          redDraws,
+          Math.max(redRow.bestStreak, input.red.streak),
+          redRow.tokensUsed + input.red.tokensUsed,
+          now,
+          input.red.name,
+        );
+
+        updatePlayer.run(
+          input.blue.modelLabel,
+          input.blue.avatar,
+          blueElo,
+          blueWins,
+          blueLosses,
+          blueDraws,
+          Math.max(blueRow.bestStreak, input.blue.streak),
+          blueRow.tokensUsed + input.blue.tokensUsed,
+          now,
+          input.blue.name,
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO matches
+           (id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.gameId,
+          input.gameName,
+          participants.find((p) => p.side === 'red')?.name ?? input.red.name,
+          participants.find((p) => p.side === 'blue')?.name ?? input.blue.name,
+          input.winnerSide,
+          JSON.stringify(resolvedWinnerSides),
+          winnerName,
+          loserName,
+          input.winReason,
+          input.totalTokens,
+          turnCount,
+          maxTurns,
+          boardSummary,
+          JSON.stringify(participants),
+          now,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO daily_tokens (date, tokens, matches) VALUES (?, ?, 1)
+           ON CONFLICT(date) DO UPDATE SET tokens = tokens + excluded.tokens, matches = matches + 1`,
+        )
+        .run(today, input.totalTokens);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
 
     this.modelLeaderboardCache.clear();
 
@@ -818,11 +830,9 @@ export class ParkDatabase {
     }
 
     const result: HeatmapPoint[] = [];
-    const now = new Date();
+    const nowMs = Date.now();
     for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(now);
-      d.setUTCDate(now.getUTCDate() - i);
-      const key = d.toISOString().slice(0, 10);
+      const key = getBeijingDateKey(nowMs - i * 86_400_000);
       const found = map.get(key);
       result.push({
         date: key,
@@ -1243,7 +1253,7 @@ export class ParkDatabase {
       }
     }
 
-    const newToken = cleanToken || `sp_${crypto.randomBytes(16).toString('hex')}`;
+    const newToken = `sp_${crypto.randomBytes(16).toString('hex')}`;
     const publicId = `u_${crypto.randomBytes(5).toString('hex')}`;
     const safeNick = sanitizePublicText(nickname, 16) || `吃瓜观众#${crypto.randomInt(1000, 9999)}`;
     const safeAvatar = resolveAvatarId(avatar, 'star');
@@ -1315,8 +1325,8 @@ export class ParkDatabase {
       return { ok: false, bonus: 0, error: '专属昵称至少需要 2 个字符', profile: this.getSpectatorProfile(token) };
     }
     const password = rawPassword.trim();
-    if (password.length < 4 || password.length > 64) {
-      return { ok: false, bonus: 0, error: '登录口令长度需为 4 ~ 64 位', profile: this.getSpectatorProfile(token) };
+    if (password.length < 8 || password.length > 64) {
+      return { ok: false, bonus: 0, error: '登录口令长度需为 8 ~ 64 位', profile: this.getSpectatorProfile(token) };
     }
 
     const usernameKey = cleanName.toLowerCase();
@@ -1598,10 +1608,19 @@ export class ParkDatabase {
   settleMatchPredictions(
     gameId: string,
     matchId: string,
-    winningPick: string | 'draw',
+    winningPick: string | string[] | 'draw',
     winningLabel: string,
   ): PredictionSettlementEvent | null {
     const now = Date.now();
+    const isDraw = winningPick === 'draw' || (Array.isArray(winningPick) && winningPick.length === 0);
+    const winningPickSet = isDraw
+      ? null
+      : new Set(Array.isArray(winningPick) ? winningPick : [winningPick]);
+    const primaryWinningPick = isDraw
+      ? 'draw'
+      : Array.isArray(winningPick)
+        ? winningPick[0]!
+        : winningPick;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const pending = this.db
@@ -1654,11 +1673,11 @@ export class ParkDatabase {
         const amount = Number(b.amount);
         const lockedOdds = Number(b.locked_odds ?? 1.8);
 
-        if (winningPick === 'draw') {
+        if (isDraw || !winningPickSet) {
           updateBet.run('refunded', amount, now, betId);
           refundSpectator.run(amount, now, token);
           totalPayout += amount;
-        } else if (pick === winningPick) {
+        } else if (winningPickSet.has(pick)) {
           const payout = Math.max(amount + 1, Math.round(amount * lockedOdds));
           updateBet.run('won', payout, now, betId);
           winSpectator.run(payout, payout - amount, now, token);
@@ -1674,7 +1693,7 @@ export class ParkDatabase {
       return {
         gameId,
         matchId,
-        winningPick,
+        winningPick: primaryWinningPick,
         winningLabel,
         settledCount: pending.length,
         winnerCount,

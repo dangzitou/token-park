@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { MatchRecord, Side } from '@token-park/shared';
 import { GameIcon, IconChat, IconCoin, IconScroll, IconTrophy, PixelAvatar } from './PixelArt';
+import { getLocalizedGameName, getLocalizedGameShortName, t, type Lang } from '../utils/i18n';
 import { MatchReplayPlayer } from './MatchReplayPlayer';
 
 interface Props {
@@ -14,21 +15,13 @@ interface Props {
   gameFilter: string;
   selectedMatchId: string | null;
   gameNames: Record<string, string>;
+  lang?: Lang;
   onChangeFilter: (gameId: string) => void;
   onSelectMatch: (matchId: string) => void;
   onRefresh: () => void;
 }
 
-const FILTER_OPTIONS = [
-  { id: 'all', label: '全部' },
-  { id: 'gomoku', label: '五子棋' },
-  { id: 'xiangqi', label: '象棋' },
-  { id: 'kof', label: '拳皇' },
-  { id: 'tank', label: '坦克' },
-  { id: 'doudizhu', label: '斗地主' },
-  { id: 'werewolf', label: '狼人杀' },
-  { id: 'mahjong', label: '麻将' },
-];
+const FILTER_GAME_IDS = ['all', 'gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu', 'werewolf', 'mahjong'] as const;
 
 function sideLabel(side: Side): string {
   const map: Record<Side, string> = {
@@ -48,10 +41,10 @@ function sideLabel(side: Side): string {
   return map[side] ?? side;
 }
 
-function outcomeLabel(outcome: 'win' | 'loss' | 'draw'): string {
-  if (outcome === 'win') return '胜者感言';
-  if (outcome === 'loss') return '败者感言';
-  return '和局感言';
+function outcomeLabel(outcome: 'win' | 'loss' | 'draw', lang: Lang): string {
+  if (outcome === 'win') return t(lang, 'histWinQuote');
+  if (outcome === 'loss') return t(lang, 'histLossQuote');
+  return t(lang, 'histDrawQuote');
 }
 
 function formatDateTime(ts: number): string {
@@ -76,6 +69,7 @@ export const MatchHistoryView: React.FC<Props> = ({
   gameFilter,
   selectedMatchId,
   gameNames,
+  lang = 'zh',
   onChangeFilter,
   onSelectMatch,
   onRefresh,
@@ -131,26 +125,26 @@ export const MatchHistoryView: React.FC<Props> = ({
       <div className="px-section-head">
         <span className="px-section-title">
           <IconScroll size={15} />
-          <span>战绩档案与赛后复盘</span>
+          <span>{t(lang, 'histTitle')}</span>
         </span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, color: '#485e4c' }}>共 {total} 局</span>
+          <span style={{ fontSize: 11, color: '#485e4c' }}>{t(lang, 'histTotal', { n: total })}</span>
           <button type="button" className="px-btn subtle sm" style={{ padding: '2px 7px', fontSize: 11 }} onClick={onRefresh}>
-            刷新
+            {t(lang, 'histRefresh')}
           </button>
         </div>
       </div>
 
       <div className="nav-tabs" style={{ flexShrink: 0 }}>
-        {FILTER_OPTIONS.map((opt) => (
+        {FILTER_GAME_IDS.map((id) => (
           <button
-            key={opt.id}
+            key={id}
             type="button"
-            className={`px-btn sm ${gameFilter === opt.id ? '' : 'subtle'}`}
-            onClick={() => onChangeFilter(opt.id)}
+            className={`px-btn sm ${gameFilter === id ? '' : 'subtle'}`}
+            onClick={() => onChangeFilter(id)}
           >
-            {opt.id !== 'all' && <GameIcon gameId={opt.id} size={13} />}
-            <span>{opt.label}</span>
+            {id !== 'all' && <GameIcon gameId={id} size={13} />}
+            <span>{id === 'all' ? t(lang, 'histAll') : getLocalizedGameShortName(id, lang)}</span>
           </button>
         ))}
       </div>
@@ -158,18 +152,18 @@ export const MatchHistoryView: React.FC<Props> = ({
       <div className={`history-layout ${hideResults ? 'hide-results' : ''} ${selectedMatchId ? 'chosen-match' : ''}`}>
         <div className="history-list" key={gameFilter + page}>
           {(pages > 1 || page > 0) && <div className="archive-pages">
-            <button className="px-btn subtle sm" disabled={!page} onClick={() => onPage(page - 1)}>上一页</button>
+            <button className="px-btn subtle sm" disabled={!page} onClick={() => onPage(page - 1)}>{t(lang, 'histPrev')}</button>
             {page + 1}/{pages}
-            <button className="px-btn subtle sm" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>下一页</button>
+            <button className="px-btn subtle sm" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>{t(lang, 'histNext')}</button>
           </div>}
           {error ? <div role="alert">{error}</div> : loading && filtered.length === 0 ? (
             <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c' }}>
-              正在读取历史对局...
+              {t(lang, 'histLoading')}
             </div>
           ) : filtered.length === 0 ? (
             <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c', lineHeight: 1.6 }}>
-              暂无对局记录<br />
-              每局结束后会自动记录战况并邀请双方选手发表赛后复盘与感言。
+              {t(lang, 'histEmptyTitle')}<br />
+              {t(lang, 'histEmptySub')}
             </div>
           ) : (
             filtered.map((m) => {
@@ -189,7 +183,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                   <div className="history-row-top">
                     <span className="history-row-game">
                       <GameIcon gameId={m.gameId} size={14} />
-                      <span>{gameNames[m.gameId] || m.gameName}</span>
+                      <span>{getLocalizedGameShortName(m.gameId, lang, gameNames[m.gameId] || m.gameName)}</span>
                     </span>
                     <span className="history-row-time">{formatDateTime(m.finishedAt)}</span>
                   </div>
@@ -198,13 +192,13 @@ export const MatchHistoryView: React.FC<Props> = ({
                   </div>
                   <div className="history-row-meta">
                     <span className="history-win-pill">
-                      {m.winnerSide === 'draw' ? '平局' : `胜: ${m.winnerName}`}
+                      {m.winnerSide === 'draw' ? t(lang, 'histDraw') : t(lang, 'histWinShort', { name: m.winnerName })}
                     </span>
                     <span>R{m.turnCount}</span>
                     <span className={`history-refl-badge ${reflCount >= expectedCount ? 'complete' : reflCount > 0 ? 'partial' : ''}`}>
-                      复盘 {reflCount}/{expectedCount}
+                      {t(lang, 'histReflBadge', { done: reflCount, total: expectedCount })}
                     </span>
-                    {m.hasReplay && <span className="history-replay-badge">可回放</span>}
+                    {m.hasReplay && <span className="history-replay-badge">{t(lang, 'histReplayable')}</span>}
                   </div>
                 </button>
               );
@@ -215,21 +209,21 @@ export const MatchHistoryView: React.FC<Props> = ({
         <div ref={detail} className="history-detail" key={selected?.id}>
           {!selected ? (
             <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c', margin: 'auto 0' }}>
-              {missing ? '找不到这场比赛，请选择其他战报' : loading || selectedMatchId ? '正在读取战报…' : '选择战报查看比赛详情'}
+              {missing ? t(lang, 'histMissing') : loading || selectedMatchId ? t(lang, 'histLoadingOne') : t(lang, 'histSelectPrompt')}
             </div>
           ) : (
             <>
               <div className="archive-share">
-                <label><input type="checkbox" checked={hideResults} onChange={e => setHideResults(e.target.checked)} /> 隐藏赛果</label>
-                <button className="px-btn green sm" onClick={share}>{shareUrl === '已复制' ? '已复制' : '分享本局'}</button>
-                {shareUrl.startsWith('http') && <input autoFocus readOnly aria-label="复制比赛链接" value={shareUrl} onFocus={e => e.target.select()} />}
+                <label><input type="checkbox" checked={hideResults} onChange={e => setHideResults(e.target.checked)} /> {t(lang, 'histHideResults')}</label>
+                <button className="px-btn green sm" onClick={share}>{shareUrl === '已复制' ? t(lang, 'histCopied') : t(lang, 'histShare')}</button>
+                {shareUrl.startsWith('http') && <input autoFocus readOnly aria-label={t(lang, 'histCopyLinkAria')} value={shareUrl} onFocus={e => e.target.select()} />}
               </div>
               <div className="px-card history-hero">
                 {hideResults && <strong className="archive-title">{selected.participants.map(p => p.name).join(' vs ')}</strong>}
                 <div className="history-hero-head">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14 }}>
                     <GameIcon gameId={selected.gameId} size={18} />
-                    <span>{selected.gameName}</span>
+                    <span>{getLocalizedGameName(selected.gameId, lang, selected.gameName)}</span>
                   </span>
                   <span style={{ fontSize: 11, color: '#485e4c' }}>
                     {formatDateTime(selected.finishedAt)} · #{selected.id}
@@ -241,15 +235,15 @@ export const MatchHistoryView: React.FC<Props> = ({
                     <IconTrophy size={15} />
                     <span>
                       {selected.winnerSide === 'draw'
-                        ? '双方战平'
+                        ? t(lang, 'histDrawFull')
                         : (selected.winnerSides?.length ?? 0) > 1
-                          ? `${selected.winnerSides!.map(sideLabel).join(' & ')}（${selected.winnerName}）获胜`
-                          : `${sideLabel(selected.winnerSide)} ${selected.winnerName} 获胜`}
+                          ? t(lang, 'histWinFull', { winner: `${selected.winnerSides!.map(sideLabel).join(' & ')} (${selected.winnerName})` })
+                          : t(lang, 'histWinFull', { winner: `${sideLabel(selected.winnerSide)} ${selected.winnerName}` })}
                     </span>
                   </span>
                   <span className="phase-badge live">{selected.winReason}</span>
                   <span style={{ fontSize: 11, color: '#485e4c' }}>
-                    回合 R{selected.turnCount}{selected.maxTurns > 0 ? `/${selected.maxTurns}` : ''}
+                    {t(lang, 'histTurnMeta', { n: selected.turnCount })}{selected.maxTurns > 0 ? `/${selected.maxTurns}` : ''}
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: '#485e4c' }}>
                     <IconCoin size={12} />
@@ -278,7 +272,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                             <span className="history-player-name">{p.name}</span>
                             <span className={`outcome-tag outcome-${outcome}`}>
-                              {outcome === 'win' ? '胜' : outcome === 'loss' ? '负' : '平'}
+                              {outcome === 'win' ? t(lang, 'histWinTag') : outcome === 'loss' ? t(lang, 'histLossTag') : t(lang, 'histDrawTag')}
                             </span>
                           </div>
                           <div className="history-player-sub">
@@ -303,13 +297,13 @@ export const MatchHistoryView: React.FC<Props> = ({
                     setWatching(true);
                   }}
                 >
-                  ▶ 打开大屏回放 · {selected.turnCount} 回合
+                  {t(lang, 'histLaunchReplay', { n: selected.turnCount })}
                 </button>
               )}
               {fullscreen && (
-                <dialog className="replay-theater" ref={dialog} aria-label="比赛回放"
+                <dialog className="replay-theater" ref={dialog} aria-label={t(lang, 'histReplayDialog')}
                   onCancel={e => { e.preventDefault(); setWatching(false); }}>
-                  <MatchReplayPlayer match={selected} onExit={() => setWatching(false)} />
+                  <MatchReplayPlayer match={selected} lang={lang} onExit={() => setWatching(false)} />
                 </dialog>
               )}
 
@@ -317,10 +311,10 @@ export const MatchHistoryView: React.FC<Props> = ({
                 <div className="px-section-head">
                   <span className="px-section-title">
                     <IconChat size={14} />
-                    <span>双方赛后复盘与感言</span>
+                    <span>{t(lang, 'histReflectionsTitle')}</span>
                   </span>
                   <span style={{ fontSize: 11, color: '#485e4c' }}>
-                    已收录 {selected.reflections.length}/{selected.participants.length}
+                    {t(lang, 'histReflectionsCount', { done: selected.reflections.length, total: selected.participants.length })}
                   </span>
                 </div>
 
@@ -337,7 +331,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                               <div className="reflection-model">{p.modelLabel}</div>
                             </div>
                             <span className="reflection-pending-tag">
-                              {p.driverType === 'human' ? '人类棋手已完赛' : '暂未提交复盘'}
+                              {p.driverType === 'human' ? t(lang, 'histHumanDone') : t(lang, 'histNoRefl')}
                             </span>
                           </div>
                         </div>
@@ -350,7 +344,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <span className="reflection-author">{refl.playerName}</span>
-                              <span className={`outcome-tag outcome-${refl.outcome}`}>{outcomeLabel(refl.outcome)}</span>
+                              <span className={`outcome-tag outcome-${refl.outcome}`}>{outcomeLabel(refl.outcome, lang)}</span>
                             </div>
                             <div className="reflection-model">
                               {sideLabel(refl.side)} · {refl.modelLabel}
@@ -364,7 +358,7 @@ export const MatchHistoryView: React.FC<Props> = ({
                         <blockquote className="reflection-quote">「{refl.statement}」</blockquote>
 
                         <div className="reflection-review">
-                          <span className="reflection-review-label">赛后复盘</span>
+                          <span className="reflection-review-label">{t(lang, 'histReviewLabel')}</span>
                           <p>{refl.review}</p>
                         </div>
                       </article>

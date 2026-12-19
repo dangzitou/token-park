@@ -1,3 +1,5 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+import net from 'node:net';
 import type { Socket } from 'socket.io';
 import {
   isGarbledText,
@@ -117,31 +119,157 @@ function appendClockPrompt(prompt: string, clockMeta?: TurnClockMeta): string {
   return out;
 }
 
-const PRIVATE_HOST_PATTERNS = [
+const BLOCKED_HOSTNAMES = [
   /^localhost$/i,
-  /^127\./,
-  /^10\./,
-  /^192\.168\./,
-  /^169\.254\./,
-  /^0\.0\.0\.0$/,
-  /^\[?::1\]?$/,
-  /^172\.(1[6-9]|2\d|3[0-1])\./,
+  /\.localhost$/i,
   /\.local$/i,
   /\.internal$/i,
+  /^metadata$/i,
+  /^metadata\.google\.internal$/i,
 ];
+
+function parseIpv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    value = ((value << 8) | n) >>> 0;
+  }
+  return value >>> 0;
+}
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const n = parseIpv4ToInt(ip);
+  if (n === null) return true;
+  const inCidr = (base: string, bits: number) => {
+    const baseInt = parseIpv4ToInt(base);
+    if (baseInt === null) return false;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return ((n & mask) >>> 0) === ((baseInt & mask) >>> 0);
+  };
+  return (
+    inCidr('0.0.0.0', 8) ||
+    inCidr('10.0.0.0', 8) ||
+    inCidr('100.64.0.0', 10) || // CGNAT + Alibaba Cloud metadata (100.100.100.200)
+    inCidr('127.0.0.0', 8) ||
+    inCidr('169.254.0.0', 16) || // AWS/GCP/Azure link-local metadata
+    inCidr('172.16.0.0', 12) ||
+    inCidr('192.0.0.0', 24) ||
+    inCidr('192.0.2.0', 24) ||
+    inCidr('192.168.0.0', 16) ||
+    inCidr('198.18.0.0', 15) ||
+    inCidr('198.51.100.0', 24) ||
+    inCidr('203.0.113.0', 24) ||
+    inCidr('224.0.0.0', 4) ||
+    inCidr('240.0.0.0', 4)
+  );
+}
+
+function expandIpv6(ip: string): number[] | null {
+  const cleaned = ip.toLowerCase().split('%')[0]!;
+  const lastColon = cleaned.lastIndexOf(':');
+  let normalized = cleaned;
+  if (lastColon !== -1 && cleaned.includes('.')) {
+    const v4Int = parseIpv4ToInt(cleaned.slice(lastColon + 1));
+    if (v4Int === null) return null;
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    normalized = `${cleaned.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const sides = normalized.split('::');
+  if (sides.length > 2) return null;
+  const left = sides[0] ? sides[0].split(':').filter(Boolean) : [];
+  const right = sides.length === 2 && sides[1] ? sides[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (sides.length === 1 && missing !== 0) return null;
+  if (sides.length === 2 && missing < 0) return null;
+  const groups = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+  const nums: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    nums.push(parseInt(g, 16));
+  }
+  return nums;
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0]!;
+  const family = net.isIP(ip);
+  if (family === 4) return isPrivateOrReservedIpv4(ip);
+  if (family === 6) {
+    const g = expandIpv6(ip);
+    if (!g) return true;
+    const isAllZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    if (isAllZeroPrefix && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+    if (isAllZeroPrefix && (g[5] === 0xffff || g[5] === 0)) {
+      const mappedV4 = `${(g[6]! >>> 8) & 0xff}.${g[6]! & 0xff}.${(g[7]! >>> 8) & 0xff}.${g[7]! & 0xff}`;
+      return isPrivateOrReservedIpv4(mappedV4);
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      const embeddedV4 = `${(g[6]! >>> 8) & 0xff}.${g[6]! & 0xff}.${(g[7]! >>> 8) & 0xff}.${g[7]! & 0xff}`;
+      return isPrivateOrReservedIpv4(embeddedV4);
+    }
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+    if ((g[0]! & 0xfe00) === 0xfc00) return true;
+    if ((g[0]! & 0xffc0) === 0xfe80) return true;
+    if ((g[0]! & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
 
 export function validateExternalBaseUrl(rawUrl: string): string {
   const parsed = new URL(rawUrl.trim());
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Base URL must start with https:// or http://');
   }
-  const host = parsed.hostname;
-  for (const pat of PRIVATE_HOST_PATTERNS) {
+  if (parsed.username || parsed.password) {
+    throw new Error('Embedded credentials in Base URL are not allowed');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host) {
+    throw new Error('Invalid Base URL hostname');
+  }
+  for (const pat of BLOCKED_HOSTNAMES) {
     if (pat.test(host)) {
       throw new Error('Private or local addresses are not allowed for server BYOK proxy');
     }
   }
+  if (net.isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+    throw new Error('Private or local addresses are not allowed for server BYOK proxy');
+  }
   return parsed.toString().replace(/\/+$/, '');
+}
+
+export async function assertExternalHostSafe(
+  rawUrl: string,
+  lookupFn: (hostname: string, opts: { all: true; verbatim: true }) => Promise<Array<{ address: string; family: number }>> = (h, o) =>
+    dnsLookup(h, o),
+): Promise<string> {
+  const safe = validateExternalBaseUrl(rawUrl);
+  const host = new URL(safe).hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (net.isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('Private or local addresses are not allowed for server BYOK proxy');
+    }
+    return safe;
+  }
+  const records = await lookupFn(host, { all: true, verbatim: true });
+  if (!records || records.length === 0) {
+    throw new Error('Unable to resolve external Base URL hostname');
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('Base URL resolved to a private or reserved IP address');
+    }
+  }
+  return safe;
 }
 
 export class BotDriver implements AgentDriver {
@@ -213,7 +341,11 @@ export class ByokChat {
   private readonly host: string;
   private disableThinking: boolean;
 
-  constructor(baseUrl: string, private readonly model: string) {
+  constructor(
+    baseUrl: string,
+    private readonly model: string,
+    private readonly hostGuard: (rawUrl: string) => Promise<string> = assertExternalHostSafe,
+  ) {
     const base = validateExternalBaseUrl(baseUrl);
     this.endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     this.host = new URL(base).hostname;
@@ -227,6 +359,7 @@ export class ByokChat {
     messages: { role: string; content: string }[];
   }) {
     const { temperature, shortLimit, limit, messages } = options;
+    await this.hostGuard(this.endpoint);
     const send = (disableThinking: boolean) => {
       const params = this.host === 'api.openai.com' ? { max_completion_tokens: limit }
         : this.host === 'api.anthropic.com' || this.host === 'api.moonshot.cn' ? { max_tokens: limit }

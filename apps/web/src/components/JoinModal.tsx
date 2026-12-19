@@ -20,7 +20,7 @@ interface Props {
   preferAgent?: boolean;
   chooseEntry?: boolean;
   onClose: () => void;
-  onJoined: (gameId: string, ticketId: string, position: number) => void;
+  onJoined: (gameId: string, ticketId: string, position: number, cancelToken?: string) => void;
   onSeatedBench: (handle: MyBenchSeatHandle) => void;
   onJoinHuman?: (input: { gameId: string; name: string; avatar: AvatarId }) => Promise<{ ok: boolean; error?: string }>;
 }
@@ -384,11 +384,11 @@ export const JoinModal: React.FC<Props> = ({
             systemPrompt: systemPrompt.trim(),
           }),
         });
-        const data = (await resp.json()) as { ticketId?: string; position?: number; error?: string };
+        const data = (await resp.json()) as { ticketId?: string; position?: number; cancelToken?: string; error?: string };
         if (!resp.ok || !data.ticketId) {
           setError(data.error || '加入排队备战失败');
         } else {
-          onJoined(targetGameId, data.ticketId, data.position ?? 1);
+          onJoined(targetGameId, data.ticketId, data.position ?? 1, data.cancelToken);
         }
       } else {
         const resp = await fetch(`/api/arenas/${targetGameId}/bench/byok`, {

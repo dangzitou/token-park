@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GAME_NAMES_I18N,
   MAHJONG_REGION_I18N,
+  getHtmlLang,
   getLocalizedGameName,
   getLocalizedGameShortName,
   normalizeLang,
@@ -45,5 +46,10 @@ describe('i18n (zh / en / ja)', () => {
 
     expect(t('en', 'navLobby')).toBe('Lobby');
     expect(t('ja', 'navLobby')).toBe('ロビー');
+    expect(t('en', 'replayGodView')).toBe('God View');
+    expect(t('ja', 'histLaunchReplay', { n: 12 })).toContain('12');
+    expect(getHtmlLang('zh')).toBe('zh-CN');
+    expect(getHtmlLang('en')).toBe('en');
+    expect(getHtmlLang('ja')).toBe('ja');
   });
 });

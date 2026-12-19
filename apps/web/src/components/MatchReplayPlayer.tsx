@@ -27,11 +27,13 @@ import { TankCanvas } from './TankCanvas';
 import { DoudizhuCanvas } from './DoudizhuCanvas';
 import { WerewolfCanvas } from './WerewolfCanvas';
 import { MahjongCanvas } from './MahjongCanvas';
+import { getLocalizedGameName, t, type Lang } from '../utils/i18n';
 import { GameIcon, IconClock, IconScroll, PixelAvatar } from './PixelArt';
 
 interface Props {
   match: MatchRecord;
   preview?: boolean;
+  lang?: Lang;
   onExit?: () => void;
 }
 
@@ -159,7 +161,7 @@ function isWerewolfSecretAction(action: string): boolean {
   );
 }
 
-export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onExit }) => {
+export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, lang = 'zh', onExit }) => {
   const [replay, setReplay] = useState<MatchReplay | null | undefined>(() => getCachedReplay(match.id));
   const [loading, setLoading] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
@@ -353,7 +355,7 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
       return <DoudizhuCanvas state={currentBoardState as DoudizhuState} playerNames={playerNames} />;
     }
     if (replay.gameId === 'mahjong') {
-      return <MahjongCanvas state={currentBoardState as MahjongState} playerNames={playerNames} />;
+      return <MahjongCanvas state={currentBoardState as MahjongState} lang={lang} playerNames={playerNames} />;
     }
     if (replay.gameId === 'werewolf') {
       return (
@@ -395,14 +397,14 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
       className={`history-replay-box ${showLog ? 'with-log' : ''}`}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label="战后回放播放器"
+      aria-label={t(lang, 'replayAria')}
     >
       <div className="px-section-head">
-        <button className="px-btn subtle sm" onClick={onExit}>‹ 战报</button>
+        <button className="px-btn subtle sm" onClick={onExit}>{t(lang, 'replayBack')}</button>
         <GameIcon gameId={match.gameId} size={18} />
-        <span className="replay-match-title">{match.gameName} · {match.participants.map(p => p.name).join(' vs ')}</span>
+        <span className="replay-match-title">{getLocalizedGameName(match.gameId, lang, match.gameName)} · {match.participants.map(p => p.name).join(' vs ')}</span>
         <span className="px-section-title">
-          {(match.gameId === 'doudizhu' || match.gameId === 'mahjong') && <span className="replay-god-pill">上帝视角</span>}
+          {(match.gameId === 'doudizhu' || match.gameId === 'mahjong') && <span className="replay-god-pill">{t(lang, 'replayGodView')}</span>}
           {match.gameId === 'werewolf' && (
             <span className="ww-pov-toggle" style={{ marginLeft: 4 }}>
               <button
@@ -410,14 +412,14 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
                 className={`ww-pov-btn ${!blindView ? 'active' : ''}`}
                 onClick={() => setBlindView(false)}
               >
-                上帝视角
+                {t(lang, 'replayGodView')}
               </button>
               <button
                 type="button"
                 className={`ww-pov-btn ${blindView ? 'active blind' : ''}`}
                 onClick={() => setBlindView(true)}
               >
-                闭眼推理
+                {t(lang, 'replayBlindView')}
               </button>
             </span>
           )}
@@ -426,12 +428,12 @@ export const MatchReplayPlayer: React.FC<Props> = ({ match, preview = false, onE
           <span className="replay-duration">
             <IconClock size={11} />
             <span>
-              总耗时 {formatDuration(replay.startedAt, replay.finishedAt)} · 共 {totalSteps} 步
+              {t(lang, 'replayDurationMeta', { dur: formatDuration(replay.startedAt, replay.finishedAt), n: totalSteps })}
             </span>
           </span>
         )}
         <button className="px-btn sm" aria-expanded={showLog} onClick={() => setShowLog(open => !open)}>
-          <IconScroll size={14} />{showLog ? '收起记录' : '对话与招法'}
+          <IconScroll size={14} />{showLog ? t(lang, 'replayHideLog') : t(lang, 'replayShowLog')}
         </button>
       </div>
 
